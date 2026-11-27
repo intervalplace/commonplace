@@ -22,6 +22,8 @@ cp -a out "$NEW"
 # Earlier releases' scripts stay too (their names are unique per build): a browser showing a cached
 # page from an earlier release still finds the scripts that page asks for
 [ -d "$DIR/_next/static" ] && cp -an "$DIR/_next/static/." "$NEW/_next/static/" 2>/dev/null || true
+# The plain pages of the frontier (scripts/wall.mts, from cron) stay until they're next written
+for f in problems frontier.json sitemap.xml llms.txt robots.txt; do [ -e "$DIR/$f" ] && [ ! -e "$NEW/$f" ] && cp -a "$DIR/$f" "$NEW/$f"; done
 chmod -R a+rX "$NEW"
 [ -d "$DIR" ] && rm -rf "$DIR.previous" && mv "$DIR" "$DIR.previous"
 mv "$NEW" "$DIR"
