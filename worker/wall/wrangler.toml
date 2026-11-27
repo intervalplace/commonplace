@@ -1,0 +1,13 @@
+# Deploy once with:  cd worker/wall && npx wrangler@3.114.0 deploy
+name = "commonplace-wall-route"
+main = "index.js"
+compatibility_date = "2025-01-01"
+workers_dev = false
+routes = [
+  { pattern = "commonplace.place/problems", zone_name = "commonplace.place" },
+  { pattern = "commonplace.place/problems/*", zone_name = "commonplace.place" },
+  { pattern = "commonplace.place/frontier.json", zone_name = "commonplace.place" },
+  { pattern = "commonplace.place/sitemap.xml", zone_name = "commonplace.place" },
+  { pattern = "commonplace.place/llms.txt", zone_name = "commonplace.place" },
+  { pattern = "commonplace.place/robots.txt", zone_name = "commonplace.place" },
+]

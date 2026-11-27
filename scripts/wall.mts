@@ -3,10 +3,10 @@
 // can find and cite what's been solved. Everything is read from the network (nothing of its own), so
 // anyone can run it and get the same pages:
 //
-//   npx tsx scripts/wall.mts /var/www/commonplace          (writes problems/, frontier.json, …)
+//   npx tsx scripts/wall.mts <folder>          (writes problems/, frontier.json, sitemap.xml, llms.txt)
 //
-// Run it from cron every half hour or so. Writes into the folder the site is served from, beside the
-// app; publish-site.sh keeps these files when it swaps in a new release.
+// .github/workflows/wall.yml runs it every 30 minutes and puts the folder on Cloudflare Pages, and
+// worker/wall serves that at commonplace.place/problems.
 
 import { mkdirSync, writeFileSync, renameSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
