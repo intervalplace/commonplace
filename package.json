@@ -15,7 +15,7 @@
     "@fontsource/inter": "^5.3.0",
     "@fontsource/newsreader": "^5.3.0",
     "@intervalplace/aon-sdk": "^0.1.0",
-    "@inversealtruism/cairnx-core": "0.2.4",
+    "@inversealtruism/cairnx-core": "0.2.11",
     "@ipld/car": "5.4.7",
     "@ipld/dag-pb": "4.2.0",
     "@libp2p/webrtc": "7.0.2",

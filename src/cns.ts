@@ -10,7 +10,9 @@
 //   2. Each one is proven against the proof-of-work by the light client (src/light.ts): its bytes,
 //      its signer, its outputs and its block.
 //   3. The proven events are replayed through cairnx-core's own resolver, the same pure function
-//      every Cairn replayer runs, which decides who holds the name and where it points.
+//      every Cairn replayer runs, and the result is read by its own rule too (`nameView`): whether
+//      the name is held, pending, lapsed or free, who holds it and where it points. None of that
+//      is restated here.
 // The server can still leave events out. Cairn's server marks a history as one a scoped replay can't
 // fully decide (`scopedReplaySufficient: false`), and then this says so.
 //
@@ -56,6 +58,19 @@ function eventOf(v: Verified, paidToFromOutputs: (o: { addr: string; value: numb
     return { kind: "attest" as const, txid: v.txid.toLowerCase(), proposalId: app.proposalId.toLowerCase(), attester: who, score: app.score, confidence: app.confidence, height: v.height, pos: v.index, paidTo };
   }
   return null;
+}
+
+// One name as a replay leaves it, by the names' own reading of it (cairnx-core's nameView): a held
+// name's address is the one its owner set, else its owner; a pending or lapsed name has an owner and
+// no address or profile; any other is free. It looks the name up as a record of its own, so a name
+// that is also a word every object answers to ("constructor") is free until someone holds it.
+function read(core: any, names: Record<string, unknown>, name: string): Pick<CsdName, "state" | "owner" | "addr" | "profile"> {
+  const v = core.nameView(names, name);
+  if (!v || v.state === "free" || v.state === "reserved") return { state: "free", profile: {} };
+  const out: Pick<CsdName, "state" | "owner" | "addr" | "profile"> = { state: v.state, profile: v.profile ?? {} };
+  if (v.owner) out.owner = v.owner as Hex;
+  if (v.addr) out.addr = v.addr as Hex;
+  return out;
 }
 
 // The whole CairnX history, from a node, block by block (`/events/cairnx:v1/<from>/<count>`), kept per
@@ -143,13 +158,8 @@ export async function lookupCsdName(name: string, light: Light, opts: { cairn?: 
       if (v.height !== e.height || v.index !== e.pos) throw new Error("BAD_PROOF: a record isn't where the node said it is");
       authors.set(e.txid, v.author);
     }
-    const st = core.resolve(evs.map(e => asEvent(e, core.paidToFromOutputs, authors)).filter((x): x is NonNullable<typeof x> => !!x), tip).names[name];
-    const out: CsdName = { name, state: "free", profile: {}, checked: true, source: "node" };
-    if (st) {
-      out.owner = st.owner as Hex; out.profile = st.profile ?? {};
-      out.state = st.pending ? "pending" : st.expired ? "lapsed" : "held";
-      if (out.state === "held") out.addr = (st.addr ?? st.owner) as Hex;
-    }
+    const names = core.resolve(evs.map(e => asEvent(e, core.paidToFromOutputs, authors)).filter((x): x is NonNullable<typeof x> => !!x), tip).names;
+    const out: CsdName = { name, ...read(core, names, name), checked: true, source: "node" };
     if (viaCairn && (viaCairn.addr ?? null) !== (out.addr ?? null)) out.serverDisagrees = true;
     return out;
   } catch (x: any) {
@@ -182,14 +192,7 @@ async function fromCairn(core: any, name: string, light: Light, opts: { cairn?: 
     if (ev) events.push(ev);
   }
   const tip = (await light.syncTail()).height;
-  const st = core.resolve(events, tip).names[name];
-  const out: CsdName = { name, state: "free", profile: {}, checked: h.scopedReplaySufficient, source: "cairn", why: h.scopedReplaySufficient ? undefined : h.caveat ?? "this name's history can't be decided from its own events alone" };
-  if (st) {
-    out.owner = st.owner as Hex;
-    out.profile = st.profile ?? {};
-    out.state = st.pending ? "pending" : st.expired ? "lapsed" : "held";
-    if (out.state === "held") out.addr = (st.addr ?? st.owner) as Hex;
-  }
+  const out: CsdName = { name, ...read(core, core.resolve(events, tip).names, name), checked: h.scopedReplaySufficient, source: "cairn", why: h.scopedReplaySufficient ? undefined : h.caveat ?? "this name's history can't be decided from its own events alone" };
   const said = h.resolve?.addr?.toLowerCase();
   if ((said ?? null) !== (out.addr?.toLowerCase() ?? null)) out.serverDisagrees = true;
   return out;

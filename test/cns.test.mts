@@ -3,7 +3,7 @@
 //   npx tsx test/cns.test.mts
 import { nameClaim, nameSet, nameProfile, nameRegFee, TREASURY_ADDR } from "@inversealtruism/cairnx-core";
 import { txid as txidOf, hexToBytes, keyFromPrivate, signTx, serializeTx, bytesToHex, type Hex, type Tx } from "../src/csd";
-import { primaryCsdName, lookupCsdName, targetOf, nodeOf } from "../src/cns";
+import { primaryCsdName, lookupCsdName, targetOf, nodeOf, NAME_RE } from "../src/cns";
 import type { Verified } from "../src/light";
 let failures = 0;
 const ok = (cond: unknown, what: string) => { console.log(`${cond ? "ok  " : "FAIL"} ${what}`); if (!cond) failures++; };
@@ -73,4 +73,16 @@ const pb = await primaryCsdName(B, light, nodeB);
 ok(pb?.name === "bob" && pb.checked, "B's own name is found from the history and checked");
 ok((await primaryCsdName(A, light, nodeB)) === null, "A holds alice, but it points to B, so A has no name of their own to show");
 ok((await primaryCsdName(B, { ...light, checkTx: async () => { throw new Error("BAD_PROOF"); } }, { base: "http://node-c", fetch: nodeFetch })) === null, "a name that can't be checked isn't shown");
+// what a replayed name is, is Cairn's own reading of it (nameView), not a rule restated here
+const { NAME_RE: CORE_NAME_RE } = await import("@inversealtruism/cairnx-core");
+ok(String(NAME_RE) === String(CORE_NAME_RE), "what counts as a name here is what counts as one in Cairn's rules");
+const late = { ...light, syncTail: async () => ({ height: H0 + 300_000 }) };
+const lapsed = await lookupCsdName("alice", late, { fetch: fakeCairn(hist({ lapsed: true })) });
+ok(lapsed.state === "lapsed" && lapsed.owner === A, "a name whose year and grace ran out is lapsed, and still says who held it");
+ok(!lapsed.addr && !Object.keys(lapsed.profile).length && targetOf(lapsed) === null && nodeOf(lapsed) === null, "and it points nowhere: no address, and no profile left over from its last holder");
+const word = await lookupCsdName("constructor", light, { fetch: fakeCairn({ ok: true, name: "constructor", tipHeight: H0 + 100, resolve: {}, events: [], scopedReplaySufficient: true }) });
+ok(word.state === "free" && !word.owner && !word.addr, "a name nobody holds is free, even one that is a word every object answers to");
+const wordByNode = await lookupCsdName("constructor", light, { fetch: down, node: { base: "http://node-d", fetch: nodeFetch } });
+ok(wordByNode.state === "free" && wordByNode.source === "node", "and the same from a node's whole history");
+ok((await lookupCsdName("admin", light, { fetch: down })).state === "free", "a reserved name is never held");
 console.log(failures ? `\n${failures} failed` : "\nall passed"); process.exit(failures ? 1 : 0);
