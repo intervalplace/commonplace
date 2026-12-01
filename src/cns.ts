@@ -21,6 +21,7 @@
 // read the network through (`csd.rpc`; see nodeOf).
 import { bytesToHex, deserializeTx, hexToBytes, signerOf, txid, type Hex, type Tx } from "./csd";
 import type { Verified } from "./light";
+import { shownNames } from "./shown";
 
 export const CAIRN = "https://cairn-substrate.com";
 export const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
@@ -235,10 +236,11 @@ export const nodeOf = (n: CsdName): string | null => {
   return m && !privateHost(m[2]) ? v : null;
 };
 
-// Someone's .csd name: the one Cairn's rules make their primary (a name they hold that points to
-// their own address; the oldest if several). Found from a node's whole CairnX history, then looked up
-// and checked like any name, and shown only if that check says it's theirs. Null when they have none,
-// or when it can't be checked.
+// Someone's .csd name: the one name they're shown by in every app (src/shown.ts, the kit's rule): a
+// name they hold that they've pointed at themselves, which is the names' own "this one is me"
+// (Cairn's primary name), else the first they simply hold, since getting a name points it nowhere.
+// Found from a node's whole CairnX history, then looked up and checked like any name, and shown only
+// if that check says it's theirs. Null when they have none, or when it can't be checked.
 const primaries = new Map<string, Promise<CsdName | null>>();
 export function primaryCsdName(addr: Hex, light: Light, node: NodeSource): Promise<CsdName | null> {
   const key = `${node.base}|${addr.toLowerCase()}`;
@@ -249,7 +251,7 @@ export function primaryCsdName(addr: Hex, light: Light, node: NodeSource): Promi
       const tip = (await light.syncTail()).height;
       const evs = await nodeHistory(node, tip, core.ACTIVATION_HEIGHT);
       const st = core.resolve(evs.map(e => asEvent(e, core.paidToFromOutputs)).filter((x): x is NonNullable<typeof x> => !!x), tip);
-      const name = core.pickPrimaryName(Object.values(st.names) as any, addr.toLowerCase());
+      const name = shownNames(Object.values(st.names) as any[], core.primaryRankBefore).get(addr.toLowerCase()) ?? null;
       if (!name) return null;
       const n = await lookupCsdName(name, light, { node });
       return n.checked && n.state === "held" && n.owner?.toLowerCase() === addr.toLowerCase() && n.addr?.toLowerCase() === addr.toLowerCase() ? n : null;

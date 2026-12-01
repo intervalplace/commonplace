@@ -73,6 +73,14 @@ const pb = await primaryCsdName(B, light, nodeB);
 ok(pb?.name === "bob" && pb.checked, "B's own name is found from the history and checked");
 ok((await primaryCsdName(A, light, nodeB)) === null, "A holds alice, but it points to B, so A has no name of their own to show");
 ok((await primaryCsdName(B, { ...light, checkTx: async () => { throw new Error("BAD_PROOF"); } }, { base: "http://node-c", fetch: nodeFetch })) === null, "a name that can't be checked isn't shown");
+// the name someone is shown by is the same in every app: one they've pointed at themselves, else the
+// first they simply hold (a name got in Doorway is pointed nowhere)
+add(A, nameClaim({ name: "carol" }), H0 + 40, [{ addr: TREASURY_ADDR as Hex, value: nameRegFee("carol", H0 + 40) }]);
+add(B, nameClaim({ name: "early" }), H0 + 25, [{ addr: TREASURY_ADDR as Hex, value: nameRegFee("early", H0 + 25) }]);
+const nodeE = { base: "http://node-e", fetch: nodeFetch };
+const pa = await primaryCsdName(A, light, nodeE);
+ok(pa?.name === "carol" && pa.checked && pa.addr === A, "a name someone holds and has pointed nowhere is the one they're shown by, checked");
+ok((await primaryCsdName(B, light, nodeE))?.name === "bob", "one they've pointed at themselves wins over an earlier one they only hold");
 // what a replayed name is, is Cairn's own reading of it (nameView), not a rule restated here
 const { NAME_RE: CORE_NAME_RE } = await import("@inversealtruism/cairnx-core");
 ok(String(NAME_RE) === String(CORE_NAME_RE), "what counts as a name here is what counts as one in Cairn's rules");
