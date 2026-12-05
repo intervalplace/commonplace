@@ -28,8 +28,9 @@ async function ask(path: string, body: unknown): Promise<any> {
   return j;
 }
 
-export async function doorwaySubmit(app: AppPayload, fee: bigint): Promise<Hex> {
-  return String((await ask("/.doorway/write", { app, fee })).txid).toLowerCase() as Hex;
+// (`burn`: CSD set aside for good, which Doorway signs only for keeping a site)
+export async function doorwaySubmit(app: AppPayload, fee: bigint, burn = 0n): Promise<Hex> {
+  return String((await ask("/.doorway/write", burn ? { app, fee, burn } : { app, fee })).txid).toLowerCase() as Hex;
 }
 
 // that Doorway's key controls its address, for buying CSD with USDC (CSD can only arrive there)

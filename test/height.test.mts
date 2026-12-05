@@ -51,5 +51,18 @@ ok(page?.useful === 2, "a reaction signed with an old key and one signed with th
 ok(page?.dead_end === 0, "one signed by a key the address is not bound to does not, and neither does the bound address's old key");
 ok(bytesToHex(keyCommitment(boNew.pub32)).length === 66, "(the key record names the new key by its commitment)");
 
+// ── what a keep record keeps ────────────────────────────────────────────────
+{
+  const { keptYears, keptSites, PER_YEAR, BURN_ADDRESS } = await import("../src/keep");
+  ok(keptYears(0n, H - 1, H) === 1 && keptYears(0n, H, H) === 0 && keptYears(2n * PER_YEAR, H, H) === 2 && keptYears(0n, H, null) === 1, "below the height a keep record's fee is a year; from it only what is burned counts");
+  const site = "bafybeih4sszbxx3lao542tqhzwa37uk2clof5vxddvtbpqqp5nyaidsh24";
+  const keepTx = (n: number, burn: bigint): Tx => ({ version: 1, inputs: [coin(n)], outputs: [...(burn ? [{ value: burn, addr20: BURN_ADDRESS as Hex }] : []), { value: 20_000n, addr20: anna.addr20 }], locktime: 0,
+    app: { kind: "propose", domain: "csd.keep", payloadHash: new Uint8Array(32), uri: `ipfs://${site}`, expiresEpoch: 1n } });
+  const keeps = [{ height: H - 100, tx_raw: raw(keepTx(6, 0n)) }, { height: H + 1, tx_raw: raw(keepTx(7, 0n)) }, { height: H + 2, tx_raw: raw(keepTx(8, PER_YEAR)) }];
+  const kapi = { rules: async () => ({ switchOnHeight: H }), tip: async () => ({ height: TIP }), events: async (_d: string, from: number) => ({ to: TIP, tip: TIP, events: keeps.filter(e => e.height >= from) }) };
+  const kept = await keptSites(kapi as any);
+  ok(kept.until.get(site) === H - 100 + 2 * 365 * 24 * 30, "a year from before the height, none for a record that burns nothing after it, and a year for one that burns 0.25");
+}
+
 console.log(failures ? `${failures} failed` : "all passed");
 process.exit(failures ? 1 : 0);

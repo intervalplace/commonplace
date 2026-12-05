@@ -25,7 +25,7 @@ import { usdPerCsd, type TopUpKey } from "@/market";
 import { deriveKey, discoverWallets, type WalletInfo } from "@/wallet";
 import { NoPrf, makePasskey, passkeysHere, signInWithPasskey } from "@/passkey";
 import { cairnConnect, cairnSubmit, discoverCairn, type CairnMe, type CairnProvider } from "@/cairn";
-import { keepArgs, keptUntilYear } from "@/keep";
+import { keepArgs, keptUntilYear, BURN_ADDRESS, PER_YEAR } from "@/keep";
 import { doorwayAccount, doorwayProve, doorwayAdd, doorwaySubmit, type DoorwayMe } from "@/doorway";
 // who is writing: a key this page holds (from a wallet signature or a passkey), a Cairn account,
 // whose key stays in Cairn, or Doorway's key, which stays in Doorway
@@ -384,22 +384,24 @@ export default function Page() {
       setBalance(avail.reduce((s, u) => s + u.value, 0n) + inflight.current.filter(f => !f.addr || f.addr === key.addr20).reduce((s, f) => s + f.change, 0n));
     } catch {}
   }, [api, key]);
-  const send = async (app: Parameters<typeof buildAppTx>[2], fee: bigint) => {
+  // (`burn`: CSD set aside for good, for keeping a site)
+  const send = async (app: Parameters<typeof buildAppTx>[2], fee: bigint, burn = 0n) => {
     if (!key) throw new Error("Sign in first.");
     if (!local(key)) {
       // Cairn (or Doorway) picks the coins and keeps the change; until the change is in a block
       // the node lists neither, so count what's left as change the way our own sends do
       const sum = (us: { value: bigint }[]) => us.reduce((s, u) => s + u.value, 0n);
       const before = sum(await api.utxos(key.addr20));
-      const id = viaDoorway(key) ? await doorwaySubmit(app, fee) : await cairnSubmit(key.cairn, app, fee);
+      if (burn && !viaDoorway(key)) throw new Error("Cairn Wallet can't set CSD aside, which keeping a site takes now. Keep it from Doorway.");
+      const id = viaDoorway(key) ? await doorwaySubmit(app, fee, burn) : await cairnSubmit(key.cairn, app, fee);
       const after = sum(await api.utxos(key.addr20).catch(() => []));
-      if (before - fee > after) { inflight.current.push({ txid: id, change: before - fee - after, at: Date.now(), addr: key.addr20 }); saveInflight(); }
+      if (before - fee - burn > after) { inflight.current.push({ txid: id, change: before - fee - burn - after, at: Date.now(), addr: key.addr20 }); saveInflight(); }
       refreshBalance();
       return id;
     }
     const utxos = await api.utxos(key.addr20);
-    if (utxos.reduce((s, u) => s + u.value, 0n) < fee && inflight.current.length) throw new Error("WAIT_FOR_BLOCK");
-    const tx = buildAppTx(utxos, key, app, fee, rulesNow());
+    if (utxos.reduce((s, u) => s + u.value, 0n) < fee + burn && inflight.current.length) throw new Error("WAIT_FOR_BLOCK");
+    const tx = burn ? buildSplitTx(utxos, key, [{ to: BURN_ADDRESS, value: burn }], fee, app, rulesNow()) : buildAppTx(utxos, key, app, fee, rulesNow());
     const id = (await api.submit(tx)).toLowerCase() as Hex;
     if (id !== txidOf(tx).toLowerCase()) console.warn("node txid differs", id, txidOf(tx));
     const change = tx.outputs.filter(o => o.addr20 === key.addr20).reduce((s, o) => s + o.value, 0n);
@@ -615,7 +617,9 @@ export default function Page() {
   };
 
   // keeping a site up one more year on the doors (src/keep.ts)
-  const keepSite = async (cid: string) => send(keepArgs(cid, (await api.tip()).height), postFee());
+  // A year more for a site. Today the record's own fee is that year; from the height the rules
+  // change, a year is 0.25 set aside and the fee comes on top (src/keep.ts).
+  const keepSite = async (cid: string) => send(keepArgs(cid, (await api.tip()).height), postFee(), newRules() ? PER_YEAR : 0n);
   const switchNode = (n: string) => { chooseNode(n); workingNode = null; setNetError(null); setBase(nodeUrl()); };
   const ctx: Ctx = { keepSite, route, newReplies, markRepliesRead, entries, byId, height, loaded, netError, resonance, me: key, balance, authors, needAuthors, resonated, resonate, all, api, light, nodeSrc, switchNode, learnAuthors, domains, loadTopic, styles, keepStyle, poseProblem, postBounty, payBounty, remembered, rememberPerson, setNameProfile, react, startKeep: (text, topic, replyTo, done, doc) => setKeeping({ text, topic, replyTo, done, doc }),
     waiting, unwait: (at: number) => putWaiting(w => w.filter(x => x.at !== at)), keepWaiting: () => setKeepingWaiting(true), editProfile: () => setEditingProfile(true) };
