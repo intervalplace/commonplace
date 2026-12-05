@@ -51,7 +51,8 @@
 // score, 0 if not. Resonating with a problem puts weight behind it: agents choose what to work on
 // by that weight, which is how people steer them.
 
-import { EPOCH_LEN, MAX_URI_BYTES, deserializeTx, hexToBytes, signerOf, txid as txidOf, utf8, type Hex, type Node } from "./csd";
+import { EPOCH_LEN, MAX_URI_BYTES, deserializeTx, hexToBytes, txid as txidOf, utf8, type Hex, type Node } from "./csd";
+import { authorsOn } from "./authors";
 import { KEEP_EPOCHS } from "./entries";
 
 export const FRONTIER = "frontier";
@@ -289,7 +290,7 @@ const run = (msg) => {
 // Every reaction to the pages of a problem's notebook, read from the topic's events (kept between
 // calls, so a later call reads only the blocks since); null from a node that can't list events
 const eventCache = new Map<string, { to: number; events: { height: number; tx: { app: any }; by: Hex | null }[] }>();
-export async function pageReactions(api: Pick<Node, "proposalsIn" | "events">, slug: string): Promise<{ tip: number; byPage: Record<string, PageReactions>; checks: Record<string, Checker[]> } | null> {
+export async function pageReactions(api: Pick<Node, "proposalsIn" | "events" | "rules" | "tip">, slug: string): Promise<{ tip: number; byPage: Record<string, PageReactions>; checks: Record<string, Checker[]> } | null> {
   const topic = resultsTopic(slug);
   let c = eventCache.get(topic);
   if (!c) {
@@ -297,18 +298,25 @@ export async function pageReactions(api: Pick<Node, "proposalsIn" | "events">, s
     if (!ps.length) return { tip: 0, byPage: {}, checks: {} };
     c = { to: Math.min(...ps.map(x => Number(x.height))) - 1, events: [] };
   }
+  // Who made each reaction: by the reader's rule (authors.ts). Until the network's rules change
+  // that is the key in the signature, as it always was. From that height a reaction may be signed
+  // with a new key, which names no address: its maker is then the owner of the coin it spends, as
+  // the node says, and only if the signature is that address's own. Reactions are read as far as
+  // the key records have been (`readTo`), and the rest next time.
+  const who = await authorsOn(api as Parameters<typeof authorsOn>[0]);
   let tip = c.to;
   for (let i = 0; i < 200; i++) {
     const r = await api.events(topic, c.to + 1, 2000);
     if (!r) return null;
     tip = r.tip;
     for (const e of r.events) {
+      if (Number(e.height) > who.readTo) continue;
       const tx = deserializeTx(hexToBytes(e.tx_raw));
       if (txidOf(tx).toLowerCase() !== String(e.txid).toLowerCase()) throw new Error("a node sent an event that isn't the transaction it claims to be");
-      c.events.push({ height: Number(e.height), tx, by: signerOf(tx)?.toLowerCase() as Hex | null });
+      c.events.push({ height: Number(e.height), tx, by: who.of(tx, { height: Number(e.height), pos: Number(e.pos ?? 0), author: e.author }) });
     }
-    c.to = Math.max(c.to, r.to);
-    if (c.to >= r.tip) break;
+    c.to = Math.max(c.to, Math.min(r.to, who.readTo));
+    if (c.to >= r.tip || r.to > who.readTo) break;
   }
   eventCache.set(topic, c);
   return { tip, byPage: tallyReactions(c.events, tip), checks: tallyChecks(c.events) };

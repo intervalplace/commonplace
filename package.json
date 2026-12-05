@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "test": "tsx test/ans104.test.mts",
+    "test": "tsx test/ans104.test.mts && tsx test/height.test.mts",
     "test:chain": "tsx test/csd.test.mts",
     "release:ipfs": "node scripts/release-ipfs.mjs"
   },
@@ -23,6 +23,7 @@
     "@multiformats/multiaddr": "13.0.3",
     "@noble/curves": "1.9.1",
     "@noble/hashes": "1.8.0",
+    "@noble/post-quantum": "0.7.1",
     "ipfs-unixfs": "11.2.5",
     "libp2p": "3.5.1",
     "multiformats": "13.4.2",

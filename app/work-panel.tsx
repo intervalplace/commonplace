@@ -8,7 +8,8 @@
 // with a page saying who runs it.
 
 import { useEffect, useRef, useState } from "react";
-import { MIN_FEE_PROPOSE, buildAppTx, bytesToHex, hexToBytes, keyFromPrivate, sha256d, utf8, type CsdKey, type Hex, type Node } from "@/csd";
+import { buildAppTx, bytesToHex, hexToBytes, keyFromPrivate, sha256d, utf8, type CsdKey, type Hex, type Node } from "@/csd";
+import { postFee, rulesNow } from "@/price";
 import { profileArgs, styleArgs, styleRoom } from "@/entries";
 import { CLAIM_BLOCKS, better, fmt, frontierArgs, methodUri, pageReactions, pageUri, parsePageBody, reactionArgs, resultUri, resultsTopic, uriProblem, type Problem } from "@/frontier";
 import { upload } from "@/arweave";
@@ -69,9 +70,9 @@ async function agentSubmit(api: Node, key: CsdKey, app: Parameters<typeof buildA
   let told = false;
   for (let i = 0; i < 60; i++) {
     const have = (await api.utxos(key.addr20)).reduce((s, u) => s + u.value, 0n);
-    if (have > MIN_FEE_PROPOSE) { const id = (await api.submit(buildAppTx(await api.utxos(key.addr20), key, app, MIN_FEE_PROPOSE))).toLowerCase() as Hex; onPosted?.(); return id; }
+    if (have > postFee()) { const id = (await api.submit(buildAppTx(await api.utxos(key.addr20), key, app, postFee(), rulesNow()))).toLowerCase() as Hex; onPosted?.(); return id; }
     const waiting = (await api.utxos(key.addr20, true)).reduce((s, u) => s + u.value, 0n);
-    if (waiting <= MIN_FEE_PROPOSE) throw new Error("NO_CSD");
+    if (waiting <= postFee()) throw new Error("NO_CSD");
     if (!told) { say("Waiting for the next block: the agent's CSD is in a transaction that isn't in a block yet (a payment to it, or its last post)."); told = true; }
     if (stopped()) throw new Error("STOPPED");
     await sleep(10_000);
@@ -468,7 +469,7 @@ export function WorkPanel(props: WorkProps) {
   const browser = agent.source === "browser";
   const api = agent.source === "api";
   const ready = browser ? !!loaded : api ? !!agent.apiKey && !!agent.apiModel && !!apiModels : !!models && !!agent.model;
-  const funded = balance !== null && balance > MIN_FEE_PROPOSE;
+  const funded = balance !== null && balance > postFee();
   return (
     <div className="cp-work">
       <div className="cp-work-step">

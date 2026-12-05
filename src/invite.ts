@@ -5,6 +5,7 @@
 
 import { sha256 } from "@noble/hashes/sha2";
 import { SEND_FEE, buildSendTx, concat, keyFromPrivate, sha256d, utf8, type AppPayload, type CsdKey, type Hex } from "./csd";
+import { rulesNow } from "./price";
 import { EPOCH_LEN } from "./csd";
 import { KEEP_EPOCHS } from "./entries";
 
@@ -73,7 +74,7 @@ export async function welcome(api: InviteApi, to: Hex): Promise<bigint | null> {
     const us = await api.utxos(k.addr20).catch(() => []);
     const held = us.reduce((s, u) => s + u.value, 0n);
     if (held <= SEND_FEE) continue;
-    try { await api.submit(buildSendTx(us as any, k, to, "all")); done(); return held - SEND_FEE; } catch { /* taken a moment ago */ }
+    try { await api.submit(buildSendTx(us as any, k, to, "all", SEND_FEE, rulesNow())); done(); return held - SEND_FEE; } catch { /* taken a moment ago */ }
   }
   return null;
 }

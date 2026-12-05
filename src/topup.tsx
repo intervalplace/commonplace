@@ -3,7 +3,8 @@
 // Adding CSD to the writing key with USDC, from the open market (see market.ts)
 
 import { useEffect, useState } from "react";
-import { COIN, MIN_FEE_PROPOSE, type CsdKey, type Hex, type Node } from "./csd";
+import { COIN, type CsdKey, type Hex, type Node } from "./csd";
+import { postFee } from "./price";
 import { aonLink, findReceipt, quotes, refund, refundable, topUp, topUpStatus, usdcBalance, USDC_UNIT, type TopUp, type TopUpKey } from "./market";
 import { account, discoverWallets, type WalletInfo } from "./wallet";
 
@@ -74,7 +75,7 @@ export function TopUpBox({ me, eth, setEth, csdNode, onLocked, compact }: {
             </label>
           </div>
           <span className="cp-hint">
-            {preview ? `About ${fmt(preview.csd, COIN, 0)} CSD, enough for about ${fmt(preview.csd / MIN_FEE_PROPOSE, 1n, 0)} entries. Includes the market maker's ${fmt(preview.fee, USDC_UNIT)} USDC fee.`
+            {preview ? `About ${fmt(preview.csd, COIN, 0)} CSD, enough for about ${fmt(preview.csd / postFee(), 1n, 0)} entries. Includes the market maker's ${fmt(preview.fee, USDC_UNIT)} USDC fee.`
               : none ? "No offer covers that amount right now. Most makers take 1 to 30 USDC." : units ? "Checking the market…" : ""}
           </span>
           {!compact && <span className="cp-hint">No gas: you sign twice in your wallet and the market maker sends the transaction. Your USDC is only paid out once the CSD has arrived.</span>}

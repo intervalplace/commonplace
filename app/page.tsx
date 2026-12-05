@@ -2,7 +2,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { WorkPanel } from "./work-panel";
-import { COIN, MIN_FEE_ATTEST, MIN_FEE_PROPOSE, EPOCH_LEN, buildAppTx, buildSendTx, buildSplitTx, MIN_SEND, SEND_FEE, bytesToHex, hexToBytes, keyFromPrivate, node, txid as txidOf, type CsdKey, type Hex } from "@/csd";
+import { COIN, EPOCH_LEN, buildAppTx, buildSendTx, buildSplitTx, MIN_SEND, SEND_FEE, bytesToHex, hexToBytes, keyFromPrivate, node, txid as txidOf, type CsdKey, type Hex } from "@/csd";
+import { gifts, likeFee, newRules, postFee, rulesNow, setRules } from "@/price";
 import { BACKGROUNDS, DEFAULT_TOPIC, KEEP_EPOCHS, NAME_MAX, PROFILE_TOPIC, STYLE_TOPIC, TYPEFACES, cleanName, styleArgs, styleRoom, type PageStyle, docArgs, docRoom, guestbookOwner, guestbookTopic, isReserved, linkHref, otherApp, normTopic, parseEntry, profileArgs, proposeArgs, room, topicOk, type Entry } from "@/entries";
 import { Avatar, PICTURES } from "@/avatars";
 import { tally } from "@/research";
@@ -88,11 +89,11 @@ const HIDDEN = new Map<string, string>(((hiddenList as any).entries ?? []).map((
 const HIDDEN_POLICY = "https://github.com/intervalplace/commonplace/blob/main/moderation/README.md";
 
 // ── formatting ──────────────────────────────────────────────────────────────
-// what's left, counted in posts (an entry is 0.25 CSD; a resonance a fifth of one): a number of
+// what's left, counted in posts (what an entry costs under the rules of the next block: price.ts): a number of
 // CSD means nothing to someone new
-const postsLeft = (b: bigint | null | undefined) => { const n = b == null ? 0 : Number(b / MIN_FEE_PROPOSE); return n === 1 ? "1 post" : `${n.toLocaleString("en-US")} posts`; };
+const postsLeft = (b: bigint | null | undefined) => { const n = b == null ? 0 : Number(b / postFee()); return n === 1 ? "1 post" : `${n.toLocaleString("en-US")} posts`; };
 const short = (a?: string) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "");
-const csd = (v: bigint) => { const n = Number(v) / Number(COIN); return n >= 100 ? Math.floor(n).toLocaleString("en-US") : n.toLocaleString("en-US", { maximumFractionDigits: 2 }); };
+const csd = (v: bigint) => { const n = Number(v) / Number(COIN); return n >= 100 ? Math.floor(n).toLocaleString("en-US") : n.toLocaleString("en-US", { maximumFractionDigits: n < 0.1 ? 4 : 2 }); };
 function when(t: number): string {
   const d = new Date(t * 1000), now = new Date();
   const hm = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -398,7 +399,7 @@ export default function Page() {
     }
     const utxos = await api.utxos(key.addr20);
     if (utxos.reduce((s, u) => s + u.value, 0n) < fee && inflight.current.length) throw new Error("WAIT_FOR_BLOCK");
-    const tx = buildAppTx(utxos, key, app, fee);
+    const tx = buildAppTx(utxos, key, app, fee, rulesNow());
     const id = (await api.submit(tx)).toLowerCase() as Hex;
     if (id !== txidOf(tx).toLowerCase()) console.warn("node txid differs", id, txidOf(tx));
     const change = tx.outputs.filter(o => o.addr20 === key.addr20).reduce((s, o) => s + o.value, 0n);
@@ -408,6 +409,15 @@ export default function Page() {
     return id;
   };
   useEffect(() => { refreshBalance(); const t = setInterval(refreshBalance, 30_000); return () => clearInterval(t); }, [refreshBalance]);
+  // Which rules the next block is under, and so what a post costs (price.ts): asked at the start
+  // and every two minutes, and the page is drawn again when the answer changes sides.
+  const [, setRuled] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const look = () => api.rules().then(r => { if (!live) return; const was = newRules(); setRules(r); if (newRules() !== was) setRuled(n => n + 1); }).catch(() => {});
+    look(); const t = setInterval(look, 120_000);
+    return () => { live = false; clearInterval(t); };
+  }, [api]);
 
   const all: Entry[] = useMemo(() => {
     const ids = new Set(chain.map(e => e.id));
@@ -488,7 +498,7 @@ export default function Page() {
   // minimum fee (the recent list has no weights)
   const resonance = useMemo(() => {
     const out: Record<string, Resonance> = {};
-    for (const [id, r] of Object.entries(recent)) if (r.count > 0) out[id] = { count: r.count, weight: r.count * Number(MIN_FEE_ATTEST), scoreSum: r.scoreSum };
+    for (const [id, r] of Object.entries(recent)) if (r.count > 0) out[id] = { count: r.count, weight: r.count * Number(likeFee()), scoreSum: r.scoreSum };
     for (const [id, a] of Object.entries(allTime)) out[id] = { ...a, scoreSum: out[id]?.scoreSum };
     return out;
   }, [recent, allTime]);
@@ -515,7 +525,7 @@ export default function Page() {
     if (doc && local(key)) { step?.("Storing the file on Arweave…"); docId = await upload(key, doc.bytes, doc.type, text); step?.("Keeping the entry…"); }
     const t = await api.tip();
     const args = doc && docId ? docArgs(docId, text, topic, sha256d(doc.bytes), t.height) : proposeArgs(text, topic, t.height, replyTo);
-    const id = await send(args, MIN_FEE_PROPOSE);
+    const id = await send(args, postFee());
     const p: Pending = { id, topic: normTopic(topic), text, kind: doc ? "doc" : replyTo ? "reply" : "note", docId, replyTo, height: t.height + 1, time: Math.floor(Date.now() / 1000), pending: true, author: key.addr20, sentAt: Date.now() };
     setPending(prev => { const next = [p, ...prev]; save(K_PENDING, next); return next; });
     return id;
@@ -523,7 +533,7 @@ export default function Page() {
   const keepProfile = async (pic: number, name: string) => {
     if (!key) throw new Error("Sign in first.");
     const t = await api.tip();
-    const id = await send(profileArgs(pic, name, t.height), MIN_FEE_PROPOSE);
+    const id = await send(profileArgs(pic, name, t.height), postFee());
     const p: Pending = { id, topic: PROFILE_TOPIC, text: cleanName(name), kind: "profile", pic, name: cleanName(name), height: t.height + 1, time: Math.floor(Date.now() / 1000), pending: true, author: key.addr20, sentAt: Date.now() };
     setPending(prev => { const next = [p, ...prev]; save(K_PENDING, next); return next; });
   };
@@ -538,7 +548,7 @@ export default function Page() {
     const t = await api.tip();
     const uri = problemUri({ ...pb, verifier: arId });
     const too = uriProblem(uri); if (too) throw new Error(`The problem is ${too} Shorten the statement.`);
-    return send(frontierArgs(FRONTIER, uri, sha256d(bytes), t.height), MIN_FEE_PROPOSE);
+    return send(frontierArgs(FRONTIER, uri, sha256d(bytes), t.height), postFee());
   };
   // a bounty: an entry pledging CSD to the first result past a target; nothing is locked up
   const postBounty = async (slug: string, b: Bounty) => {
@@ -546,12 +556,12 @@ export default function Page() {
     const t = await api.tip();
     const uri = bountyUri(b);
     const too = uriProblem(uri); if (too) throw new Error(`The line about it is ${too}`);
-    return send(frontierArgs(resultsTopic(slug), uri, sha256d(utf8(uri)), t.height), MIN_FEE_PROPOSE);
+    return send(frontierArgs(resultsTopic(slug), uri, sha256d(utf8(uri)), t.height), postFee());
   };
   // paying one: an ordinary transfer from the writing key to the winner
   const payBounty = async (to: Hex, csd: number) => {
     if (!local(key)) throw new Error("Cairn sends CSD from its own window: send it there, to the winner's address.");
-    const tx = buildSendTx(await api.utxos(key.addr20), key, to, BigInt(Math.round(csd * 1e8)));
+    const tx = buildSendTx(await api.utxos(key.addr20), key, to, BigInt(Math.round(csd * 1e8)), SEND_FEE, rulesNow());
     return api.submit(tx);
   };
   // a .csd name's profile, set by its holder (Cairn's nprofile record): it replaces the whole profile,
@@ -561,12 +571,12 @@ export default function Page() {
     const core = await import("@inversealtruism/cairnx-core");
     const b = core.nameProfile({ name, p });
     const t = await api.tip();
-    return send({ kind: "propose" as const, domain: core.DOMAIN, payloadHash: hexToBytes(b.payloadHash), uri: b.uri, expiresEpoch: BigInt(Math.floor(t.height / EPOCH_LEN)) + KEEP_EPOCHS }, MIN_FEE_PROPOSE);
+    return send({ kind: "propose" as const, domain: core.DOMAIN, payloadHash: hexToBytes(b.payloadHash), uri: b.uri, expiresEpoch: BigInt(Math.floor(t.height / EPOCH_LEN)) + KEEP_EPOCHS }, postFee());
   };
   const keepStyle = async (st: PageStyle) => {
     if (!key) throw new Error("Sign in first.");
     const t = await api.tip();
-    const id = await send(styleArgs(st, t.height), MIN_FEE_PROPOSE);
+    const id = await send(styleArgs(st, t.height), postFee());
     const p: Pending = { id, topic: STYLE_TOPIC, text: st.bio, kind: "style", style: st, height: t.height + 1, time: Math.floor(Date.now() / 1000), pending: true, author: key.addr20, sentAt: Date.now() };
     setPending(prev => { const next = [p, ...prev]; save(K_PENDING, next); return next; });
   };
@@ -592,20 +602,20 @@ export default function Page() {
   const rememberPerson = async (who: Hex, yes: boolean) => {
     if (!local(key)) throw new Error("Sign in with a passkey or wallet first.");
     const t = await api.tip();
-    const id = await send(rememberArgs(await sealRemember(key, who, yes), t.height), MIN_FEE_PROPOSE);
+    const id = await send(rememberArgs(await sealRemember(key, who, yes), t.height), postFee());
     unread.current.set(id.toLowerCase(), { who: who.toLowerCase() as Hex, yes });
     setRemembered(prev => { const next = new Set(prev ?? []); if (yes) next.add(who.toLowerCase()); else next.delete(who.toLowerCase()); return next; });
   };
   const [editingProfile, setEditingProfile] = useState(false);
   const [eth, setEth] = useState<EthWallet | null>(null);
-  const react = async (id: Hex, r: Reaction) => { await send(reactionArgs(id, r), MIN_FEE_ATTEST); };
+  const react = async (id: Hex, r: Reaction) => { await send(reactionArgs(id, r), likeFee()); };
   const resonate = async (id: Hex) => {
-    await send({ kind: "attest", proposalId: id, score: 1, confidence: 1 }, MIN_FEE_ATTEST);
+    await send({ kind: "attest", proposalId: id, score: 1, confidence: 1 }, likeFee());
     setResonated(prev => { const next = { ...prev, [id]: true as const }; save(K_MINE, next); return next; });
   };
 
   // keeping a site up one more year on the doors (src/keep.ts)
-  const keepSite = async (cid: string) => send(keepArgs(cid, (await api.tip()).height), MIN_FEE_PROPOSE);
+  const keepSite = async (cid: string) => send(keepArgs(cid, (await api.tip()).height), postFee());
   const switchNode = (n: string) => { chooseNode(n); workingNode = null; setNetError(null); setBase(nodeUrl()); };
   const ctx: Ctx = { keepSite, route, newReplies, markRepliesRead, entries, byId, height, loaded, netError, resonance, me: key, balance, authors, needAuthors, resonated, resonate, all, api, light, nodeSrc, switchNode, learnAuthors, domains, loadTopic, styles, keepStyle, poseProblem, postBounty, payBounty, remembered, rememberPerson, setNameProfile, react, startKeep: (text, topic, replyTo, done, doc) => setKeeping({ text, topic, replyTo, done, doc }),
     waiting, unwait: (at: number) => putWaiting(w => w.filter(x => x.at !== at)), keepWaiting: () => setKeepingWaiting(true), editProfile: () => setEditingProfile(true) };
@@ -856,14 +866,16 @@ function useEscape(onClose: () => void, busy = false) {
 }
 
 // ── invite links: CSD in a link, for whoever opens it first ─────────────────
-const GIFTS = [50_000_000n, 100_000_000n, 200_000_000n, 500_000_000n]; // 0.5, 1, 2 and 5 CSD
 const K_INVITES = "commonplace.invites1"; // per writing key, the next invite number, in case the network hasn't shown the last ones yet
 type InviteRow = { n: number; link: string; holds: bigint; used: boolean };
 
 function InviteDialog({ k, onClose }: { k: CsdKey; onClose: () => void }) {
   const pay = useContext(Pay);
   const price = usePrice();
-  const [gift, setGift] = useState(GIFTS[1]);
+  // (the sizes on offer follow what a post costs: price.ts)
+  const sizes = gifts(), ruled = newRules();
+  const [gift, setGift] = useState(sizes[1]);
+  useEffect(() => { setGift(gifts()[1]); }, [ruled]);
   const [count, setCount] = useState(1);
   const [listOpen, setListOpen] = useState(false); // also list them on the open invites page
   const [rows, setRows] = useState<InviteRow[] | null>(null);
@@ -891,7 +903,7 @@ function InviteDialog({ k, onClose }: { k: CsdKey; onClose: () => void }) {
     pay.api.utxos(k.addr20).then(us => setAvail(us.reduce((s, u) => s + u.value, 0n))).catch(() => setAvail(0n));
   }, [pay.api, k]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { scan(); }, [scan]);
-  const cost = fundFor(gift) * BigInt(count) + (listOpen ? MIN_FEE_PROPOSE : SEND_FEE);
+  const cost = fundFor(gift) * BigInt(count) + (listOpen ? postFee() : SEND_FEE);
   const short_ = avail !== null && avail < cost;
   const copy = (t: string, what: string) => { navigator.clipboard?.writeText(t); setCopied(what); };
   const make = async () => {
@@ -901,7 +913,7 @@ function InviteDialog({ k, onClose }: { k: CsdKey; onClose: () => void }) {
       const keys = Array.from({ length: count }, (_, i) => inviteKey(k, next + i));
       // listed as open invites: the same transaction funds them and puts their codes on the network
       const app = listOpen ? openInvitesArgs(keys.map(inviteCode), (await pay.api.tip()).height) : undefined;
-      const tx = buildSplitTx(await pay.api.utxos(k.addr20), k, keys.map(ik => ({ to: ik.addr20, value: fundFor(gift) })), app ? MIN_FEE_PROPOSE : SEND_FEE, app);
+      const tx = buildSplitTx(await pay.api.utxos(k.addr20), k, keys.map(ik => ({ to: ik.addr20, value: fundFor(gift) })), app ? postFee() : SEND_FEE, app, rulesNow());
       await pay.api.submit(tx);
       const all = load(K_INVITES, {} as Record<string, number>); all[k.addr20] = next + count; save(K_INVITES, all);
       setMade(keys.map(inviteLink)); pay.refresh(); scan();
@@ -912,7 +924,7 @@ function InviteDialog({ k, onClose }: { k: CsdKey; onClose: () => void }) {
     setBusy(`back${r.n}`); setErr(null);
     try {
       const ik = inviteKey(k, r.n);
-      await pay.api.submit(buildSendTx(await pay.api.utxos(ik.addr20), ik, k.addr20, "all"));
+      await pay.api.submit(buildSendTx(await pay.api.utxos(ik.addr20), ik, k.addr20, "all", SEND_FEE, rulesNow()));
       pay.refresh(); setRows(rs => rs && rs.map(x => x.n === r.n ? { ...x, holds: 0n, used: true } : x));
     } catch (x) { setErr(nice(x)); } finally { setBusy(null); }
   };
@@ -939,7 +951,7 @@ function InviteDialog({ k, onClose }: { k: CsdKey; onClose: () => void }) {
             </ul>
             <div role="group" aria-label="Each link carries" className="cp-field">
               <span className="cp-h2" aria-hidden="true">Each link carries</span>
-              <div className="cp-modes">{GIFTS.map(g => <button key={String(g)} type="button" aria-pressed={gift === g} onClick={() => setGift(g)}>{csd(g)} CSD</button>)}</div>
+              <div className="cp-modes">{sizes.map(g => <button key={String(g)} type="button" aria-pressed={gift === g} onClick={() => setGift(g)}>{csd(g)} CSD</button>)}</div>
             </div>
             <div role="group" aria-label="How many links" className="cp-field">
               <span className="cp-h2" aria-hidden="true">How many links</span>
@@ -949,7 +961,7 @@ function InviteDialog({ k, onClose }: { k: CsdKey; onClose: () => void }) {
               <input type="checkbox" checked={listOpen} onChange={e => setListOpen(e.target.checked)} style={{ marginTop: 3 }} />
               <span>Also list {count === 1 ? "it" : "them"} on the <a href="#/invites">open invites</a> page, for anyone new to take, first come first served. Listing costs 0.25 CSD.</span>
             </label>
-            <div className="facts"><span>{count} {count === 1 ? "link" : "links"}, enough for about {Number(gift / MIN_FEE_PROPOSE)} {gift / MIN_FEE_PROPOSE === 1n ? "entry" : "entries"} each</span><span>Takes {csd(cost)} CSD</span></div>
+            <div className="facts"><span>{count} {count === 1 ? "link" : "links"}, enough for about {Number(gift / postFee())} {gift / postFee() === 1n ? "entry" : "entries"} each</span><span>Takes {csd(cost)} CSD</span></div>
             {short_ && <p className="cp-notice" style={{ margin: 0 }}>This account has {csd(avail!)} CSD ready, and these take {csd(cost)}.</p>}
             {err && <p className="err">{err}</p>}
             <div className="actions">
@@ -995,7 +1007,7 @@ function Invite({ code, keyState }: { code: string; keyState: [Me | null, (k: Me
     if (!pay.api || !ik || !me) return;
     setBusy(true); setErr(null);
     try {
-      const tx = buildSendTx(await pay.api.utxos(ik.addr20), ik, me.addr20, "all");
+      const tx = buildSendTx(await pay.api.utxos(ik.addr20), ik, me.addr20, "all", SEND_FEE, rulesNow());
       await pay.api.submit(tx);
       setTaken(tx.outputs[0].value); pay.refresh();
     } catch (x) { setErr(nice(x)); look(); } finally { setBusy(false); }
@@ -1007,7 +1019,7 @@ function Invite({ code, keyState }: { code: string; keyState: [Me | null, (k: Me
       ) : taken !== null ? (
         <>
           <h1 className="cp-topic-title">It&apos;s yours</h1>
-          <p className="lead">{csd(taken)} CSD is on its way to your account, and arrives in a moment. That&apos;s enough to keep about {Number(taken / MIN_FEE_PROPOSE)} {taken / MIN_FEE_PROPOSE === 1n ? "entry" : "entries"}.</p>
+          <p className="lead">{csd(taken)} CSD is on its way to your account, and arrives in a moment. That&apos;s enough to keep about {Number(taken / postFee())} {taken / postFee() === 1n ? "entry" : "entries"}.</p>
           <a className="cp-btn" style={{ alignSelf: "flex-start", textDecoration: "none" }} href="#/">Start writing</a>
         </>
       ) : holds === null ? (
@@ -1022,7 +1034,7 @@ function Invite({ code, keyState }: { code: string; keyState: [Me | null, (k: Me
         <>
           <h1 className="cp-topic-title">You&apos;ve been given {csd(gift)} CSD</h1>
           <p className="lead">
-            Someone made this link so you could try Commonplace without buying anything. It&apos;s enough to keep about {Number(gift / MIN_FEE_PROPOSE)} {gift / MIN_FEE_PROPOSE === 1n ? "entry" : "entries"}: things you write that stay
+            Someone made this link so you could try Commonplace without buying anything. It&apos;s enough to keep about {Number(gift / postFee())} {gift / postFee() === 1n ? "entry" : "entries"}: things you write that stay
             on the network for good, with the time you wrote them, and that nobody can edit or remove.
           </p>
           <p className="cp-hint" style={{ margin: 0 }}>Whoever opens a link first can take what it carries, so take it now if you mean to use it. <a href="#/about">What is Commonplace?</a></p>
@@ -1069,7 +1081,7 @@ function SendDialog({ k, onClose }: { k: CsdKey; onClose: () => void }) {
     if (!pay.api) return;
     setBusy(true); setErr(null);
     try {
-      const tx = buildSendTx(await pay.api.utxos(k.addr20), k, dest as Hex, all ? "all" : value!);
+      const tx = buildSendTx(await pay.api.utxos(k.addr20), k, dest as Hex, all ? "all" : value!, SEND_FEE, rulesNow());
       const id = await pay.api.submit(tx);
       setSent({ id, value: tx.outputs[0].value }); pay.refresh();
     } catch (x) { setErr(nice(x)); } finally { setBusy(false); }
@@ -1863,7 +1875,7 @@ function NameSiteForm({ c, name, profile, newSite }: { c: Ctx; name: string; pro
       {others.length > 0 && <p className="cp-hint" style={{ margin: 0 }}>Its other profile fields stay as they are: {others.join(", ")}.</p>}
       <div className="cp-row" style={{ justifyContent: "flex-start", gap: 12 }}>
         <button className="cp-btn" disabled={!siteOk || !urlOk || same || state === "sending"}>{state === "sending" ? "Sending…" : "Save"}</button>
-        <span className="cp-hint">A record on the network, signed by you. Costs {csd(MIN_FEE_PROPOSE)} CSD.</span>
+        <span className="cp-hint">A record on the network, signed by you. Costs {csd(postFee())} CSD.</span>
       </div>
       {state && typeof state === "object" && "sent" in state && <p className="cp-hint" style={{ margin: 0 }}>Done. It points there shortly.</p>}
       {state && typeof state === "object" && "err" in state && <p className="err" style={{ margin: 0 }}>{state.err}</p>}
@@ -1936,7 +1948,7 @@ function Everyone(c: Ctx) {
         {shown.map((e, i) => {
           const q = pos(e, i), r = c.resonance[e.id]?.weight ?? 0;
           const mine = !!mineId && e.author === mineId;
-          const size = (e.pending ? 8 : r > 0 ? Math.min(14, 7 + Math.log2(1 + r / Number(MIN_FEE_ATTEST)) * 2) : mine ? 8 : 6) + (e.kind === "doc" ? 4 : 0);
+          const size = (e.pending ? 8 : r > 0 ? Math.min(14, 7 + Math.log2(1 + r / Number(likeFee())) * 2) : mine ? 8 : 6) + (e.kind === "doc" ? 4 : 0);
           const color = mine ? "var(--gold)" : r > 0 ? "var(--star)" : "var(--star-dim)";
           const style = e.pending ? { width: size, height: size, border: `1.5px solid ${color}`, background: "transparent", opacity: 0.8 } : { width: size, height: size, background: color, boxShadow: picked === e.id ? "0 0 0 6px rgba(236,234,228,0.18)" : undefined };
           return (
@@ -1995,7 +2007,7 @@ function KeepDialog({ text, topic, replyTo, doc, keyState, balance, onKeep, onLa
   const [err, setErr] = useState<string | null>(null);
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => { first.current?.focus(); const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [busy, onClose]);
-  const short_ = balance !== null && balance < MIN_FEE_PROPOSE;
+  const short_ = balance !== null && balance < postFee();
   return (
     <div className="cp-backdrop" onClick={e => { if (e.target === e.currentTarget && !busy) onClose(); }}>
       <section className="cp-dialog" role="dialog" aria-modal="true" aria-labelledby="keep-title">
@@ -2047,7 +2059,7 @@ function WaitingDialog({ waiting, keyState, balance, onKeepOne, onClose }: {
   const [err, setErr] = useState<string | null>(null);
   const [list] = useState(waiting); // what was waiting when this opened
   useEscape(onClose, busy);
-  const cost = MIN_FEE_PROPOSE * BigInt(list.length);
+  const cost = postFee() * BigInt(list.length);
   const short_ = balance !== null && balance < cost;
   const n = list.length;
   return (
@@ -2474,8 +2486,8 @@ function PoseProblem({ c }: { c: Ctx }) {
         : null}
       {err && <p className="err">{err}</p>}
       <div className="actions" style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-        <button className="cp-btn" disabled={busy || !tested || problems.length > 0 || !c.me || !local(c.me) || (c.balance !== null && c.balance < MIN_FEE_PROPOSE)} onClick={pose}>{step ?? (busy ? "Posing…" : "Pose it for good")}</button>
-        <span className="cp-hint">Costs 0.25 CSD{inUsd(MIN_FEE_PROPOSE, price)}. The verifier is stored on Arweave and pinned to the problem by its fingerprint.{!tested ? " Try the verifier first." : ""}</span>
+        <button className="cp-btn" disabled={busy || !tested || problems.length > 0 || !c.me || !local(c.me) || (c.balance !== null && c.balance < postFee())} onClick={pose}>{step ?? (busy ? "Posing…" : "Pose it for good")}</button>
+        <span className="cp-hint">Costs {csd(postFee())} CSD{inUsd(postFee(), price)}. The verifier is stored on Arweave and pinned to the problem by its fingerprint.{!tested ? " Try the verifier first." : ""}</span>
       </div>
     </main>
   );
@@ -3271,7 +3283,7 @@ function ProfileDialog({ addr, current, balance, onKeep, onClose }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [busy, onClose]);
-  const low = balance !== null && balance < MIN_FEE_PROPOSE;
+  const low = balance !== null && balance < postFee();
   const same = current && current.pic === pic && current.name === cleanName(name);
   const options = [{ n: 0, label: "Made from your key" }, ...PICTURES.map((p, i) => ({ n: i + 1, label: p.name }))];
   return (
@@ -3455,7 +3467,7 @@ function RememberDialog({ who, name, known, balance, onKeep, onClose }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEscape(onClose, busy);
-  const low = balance !== null && balance < MIN_FEE_PROPOSE;
+  const low = balance !== null && balance < postFee();
   const them = name || friendlyName(who);
   return (
     <div className="cp-backdrop" onClick={e => { if (e.target === e.currentTarget && !busy) onClose(); }}>
@@ -3515,7 +3527,7 @@ function StyleDialog({ me, balance, draft, setDraft, current, kept, onKeep, onCl
   useEscape(onClose, busy);
   const set = (p: Partial<PageStyle>) => setDraft({ ...draft, ...p });
   const left = styleRoom({ ...draft, bio: draft.bio.trim() });
-  const low = balance !== null && balance < MIN_FEE_PROPOSE;
+  const low = balance !== null && balance < postFee();
   const clean = { ...draft, bio: draft.bio.trim() };
   const same = current ? current.bg === clean.bg && current.type === clean.type && (current.pin ?? "") === (clean.pin ?? "") && current.bio === clean.bio
     : clean.bg === "paper" && clean.type === "serif" && !clean.pin && !clean.bio;
