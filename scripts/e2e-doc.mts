@@ -23,7 +23,7 @@ entry changes what people choose to say.
 
 > A record that cannot be edited is a different kind of place.
 
-More: [Compute Substrate](https://github.com/compute-substrate/compute-substrate).
+More: [Compute Substrate](https://computesubstrate.org).
 `;
 
 const browser = await chromium.launch();

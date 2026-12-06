@@ -61,9 +61,8 @@ function chooseNode(n: string | null) {
 }
 // The node the Compute Substrate app runs on this computer, and where to get the app
 const OWN_NODE = "http://127.0.0.1:8789";
-const NODE_APP = "https://github.com/compute-substrate/compute-substrate/tree/main/app#readme";
+const NODE_APP = "https://doorway.place";
 const RELEASES = "https://github.com/intervalplace/commonplace/blob/main/RELEASES.md";
-const NODE_APP_DL = "https://github.com/compute-substrate/compute-substrate/releases/download/app-v0.2.2/";
 // the node in use: the last one that answered, or else the first to try
 function nodeUrl(): string { return workingNode ?? nodeCandidates()[0] ?? DEFAULT_NODE; }
 // the first node that answers, starting after the one that just failed
@@ -199,7 +198,7 @@ function NodeDialog({ current, onPick, onClose, byName }: { current: string; onP
           <Row n={null} label="The public nodes" hint={`${NODES.map(n => n.replace(/^https?:\/\//, "")).join(", ")}${NODES.length > 1 ? ", whichever answers" : ""}`} />
           <Row n={OWN_NODE} label="Your own, on this computer" hint="Run by Doorway, while it's open" />
         </div>
-        <p className="cp-hint" style={{ margin: 0 }}>No node of your own yet? Doorway, an app, runs one: download it for <a href={`${NODE_APP_DL}Doorway-macOS.dmg`}>Mac</a> or <a href={`${NODE_APP_DL}Doorway-Windows-setup.exe`}>Windows</a>, open it, and choose it here once it&apos;s up to date. <a href={NODE_APP} target="_blank" rel="noreferrer noopener">More about it</a></p>
+        <p className="cp-hint" style={{ margin: 0 }}>No node of your own yet? Doorway, an app, runs one: get it for Mac or Windows at <a href={NODE_APP} target="_blank" rel="noreferrer noopener">doorway.place</a>, open it, and choose it here once it&apos;s up to date.</p>
         <form className="cp-row" style={{ gap: 10 }} onSubmit={e => { e.preventDefault(); if (other.trim()) pick(other); }}>
           <input className="cp-node-input" value={other} onChange={e => setOther(e.target.value)} placeholder="Another node: a .csd name, https://…, or /ip4/…" spellCheck={false} aria-label="Another node's address" />
           <button className="cp-btn-line" disabled={!other.trim() || !!trying}>Use it</button>
