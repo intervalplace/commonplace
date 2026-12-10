@@ -1,8 +1,9 @@
 // .csd names (CNS, the Cairn Name Service), read and checked here.
 //
 // The names are Cairn's: an on-chain convention on Compute Substrate, by InverseAltruism, whose rules
-// and reference resolver are @inversealtruism/cairnx-core (CONVENTION.md). Registering, renewing and
-// trading names happen on Cairn; this only reads them.
+// and reference resolver are @inversealtruism/cairnx-core (CONVENTION.md). This reads them. A free
+// name can be got here too, with a key this page holds (src/getname.ts); renewing and trading names
+// happen on Cairn.
 //
 // How a name is read:
 //   1. Cairn's server lists the transactions that make up the name's history (`name-history`). They
@@ -133,6 +134,21 @@ const asEvent = (e: RawEvent, paidToFromOutputs: any, authors?: Map<string, Hex 
   eventOf({ txid: e.txid, tx: e.tx, author: authors?.has(e.txid) ? authors.get(e.txid)! : signerOf(e.tx), height: e.height, index: e.pos, blockHash: "0x" as Hex, depth: 0 }, paidToFromOutputs);
 
 export type NodeSource = { base: string; fetch: typeof fetch };
+
+// The CairnX records of a stretch of blocks, from a node, as the resolver's events
+// (`/events/cairnx:v1/<from>/<count>`). Each is its raw transaction, which must hash to its txid;
+// its author is its signer. A node can leave records out of the list, and nothing here can tell.
+export async function eventsFrom(node: NodeSource, from: number, count: number): Promise<unknown[]> {
+  const core = await import("@inversealtruism/cairnx-core");
+  const r = await node.fetch(`${node.base.replace(/\/$/, "")}/events/${encodeURIComponent("cairnx:v1")}/${from}/${count}`, { signal: AbortSignal.timeout(30_000) });
+  if (!r.ok) throw new Error(r.status === 404 ? "NODE_404" : `NODE_${r.status}`);
+  const j = await r.json();
+  return (j.events ?? []).map((e: any) => {
+    const tx = deserializeTx(hexToBytes(e.tx_raw));
+    if (txid(tx).toLowerCase() !== String(e.txid).toLowerCase()) throw new Error("BAD_PROOF: an event isn't the transaction it claims to be");
+    return asEvent({ txid: String(e.txid).toLowerCase() as Hex, height: Number(e.height), pos: Number(e.pos), tx }, core.paidToFromOutputs);
+  }).filter((x: unknown) => !!x);
+}
 
 // A name, from Cairn's server's list of its records when it answers, or else rebuilt from a node's
 // full CairnX history; either way the records that decide it are proven here, and Cairn's own

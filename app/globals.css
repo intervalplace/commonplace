@@ -374,6 +374,12 @@ body[class*="st-"] .cp-backdrop:not(.cp-side) { background: rgba(0,0,0,0.45); }
 /* names */
 .cp-name-scheme { color: var(--muted); }
 .cp-name-card { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border: 1px solid var(--rule); border-radius: 14px; background: var(--card); }
+.cp-name-steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; counter-reset: step; font-size: 15px; color: var(--muted); }
+.cp-name-steps li { display: flex; gap: 10px; align-items: baseline; counter-increment: step; }
+.cp-name-steps li::before { content: counter(step); flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--rule); display: inline-grid; place-items: center; font-size: 12px; font-weight: 600; }
+.cp-name-steps li.now { color: var(--ink); font-weight: 500; }
+.cp-name-steps li.now::before { border-color: var(--accent); color: var(--accent); }
+.cp-name-steps li.done::before { content: "\2713"; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .cp-csdname { align-self: flex-start; font-size: 14px; color: var(--ink); text-decoration: none; display: inline-flex; gap: 4px; align-items: baseline; }
 .cp-csdname:hover { text-decoration: underline; }
 .cp-page.digest { border-color: var(--accent); }

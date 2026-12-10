@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "test": "tsx test/ans104.test.mts && tsx test/height.test.mts",
+    "test": "tsx test/ans104.test.mts && tsx test/height.test.mts && tsx test/getname.test.mts",
     "test:chain": "tsx test/csd.test.mts",
     "release:ipfs": "node scripts/release-ipfs.mjs"
   },

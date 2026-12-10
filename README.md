@@ -34,6 +34,15 @@ themselves stay on the network, and other clients can show them.
   key: the page never sees a private key, and Cairn asks before each entry and resonance. What
   needs the private key in the page isn't offered with Cairn: documents, remembering, invite links
   and buying CSD with USDC.
+- **A .csd name** (Cairn's name service) is looked up and checked on the names page
+  (`src/cns.ts`), and a free one can be got there with a key the page holds (`src/getname.ts`).
+  Getting a name is three records by the names' own rules: a sealed claim, the claim itself within
+  8 blocks, and the payment for the year between 11 and 24 blocks after the first. The page takes
+  each step by itself, about 25 minutes in all, and has to be open when a step is due: what has
+  been done is kept in the browser, so it goes on after a reload or a later visit, and on a phone
+  the screen is kept on meanwhile. The year's fee is paid only once the network's records say the
+  name is this key's to pay for, and a step is sent again as the same bytes, never as a second
+  transaction. With Cairn Wallet, names are registered on Cairn; in Doorway, in Doorway's window.
 - **Before you sign in** you can write and save entries to keep later. They wait in your browser,
   seen by nobody, until you keep them.
 - **An entry** is a CSD proposal (`src/entries.ts`):

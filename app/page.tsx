@@ -25,6 +25,7 @@ import { usdPerCsd, type TopUpKey } from "@/market";
 import { deriveKey, discoverWallets, type WalletInfo } from "@/wallet";
 import { NoPrf, makePasskey, passkeysHere, signInWithPasskey } from "@/passkey";
 import { cairnConnect, cairnSubmit, discoverCairn, type CairnMe, type CairnProvider } from "@/cairn";
+import { begin, costOf, ioOf, nameFee, needFor, reserved, tick, type Reg, type Told } from "@/getname";
 import { keepArgs, keptUntilYear, BURN_ADDRESS, PER_YEAR } from "@/keep";
 import { doorwayAccount, doorwayProve, doorwayAdd, doorwaySubmit, type DoorwayMe } from "@/doorway";
 // who is writing: a key this page holds (from a wallet signature or a passkey), a Cairn account,
@@ -77,6 +78,7 @@ async function findNode(failed: string): Promise<string | null> {
 function load<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } }
 function save(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 const K_SESSION = "commonplace.key1", K_DRAFT = "commonplace.draft1", K_PENDING = "commonplace.pending1", K_AUTHORS = "commonplace.authors1", K_MINE = "commonplace.resonated1", K_WAITING = "commonplace.waiting1";
+const K_GETNAME = "commonplace.getname1"; // a .csd name being got: what has been done so far (src/getname.ts)
 // written but not kept yet: stays in this browser until there is a key with CSD to keep it with
 type Waiting = { text: string; topic: string; replyTo?: Hex; at: number };
 
@@ -620,7 +622,77 @@ export default function Page() {
   // change, a year is 0.25 set aside and the fee comes on top (src/keep.ts).
   const keepSite = async (cid: string) => send(keepArgs(cid, (await api.tip()).height), postFee(), newRules() ? PER_YEAR : 0n);
   const switchNode = (n: string) => { chooseNode(n); workingNode = null; setNetError(null); setBase(nodeUrl()); };
-  const ctx: Ctx = { keepSite, route, newReplies, markRepliesRead, entries, byId, height, loaded, netError, resonance, me: key, balance, authors, needAuthors, resonated, resonate, all, api, light, nodeSrc, switchNode, learnAuthors, domains, loadTopic, styles, keepStyle, poseProblem, postBounty, payBounty, remembered, rememberPerson, setNameProfile, react, startKeep: (text, topic, replyTo, done, doc) => setKeeping({ text, topic, replyTo, done, doc }),
+
+  // ── getting a .csd name with the key in this page (src/getname.ts) ───────────────────────────
+  // Three records at three times, about 25 minutes in all, and the page takes each step itself.
+  // What has been done is kept in this browser, so it goes on after a reload or a later visit:
+  // one step at a time, every half minute while the page is open and whenever it comes back to
+  // the front. Two tabs take turns (a lock), each reading what was kept as it is then, so no
+  // step is sent from both.
+  const [reg, setReg] = useState<Reg | null>(null);
+  const [regTold, setRegTold] = useState<Told | null>(null);
+  const [namesGot, setNamesGot] = useState(0);
+  const keptReg = (): Reg | null => { try { return JSON.parse(localStorage.getItem(K_GETNAME) ?? "null"); } catch { return null; } };
+  const putReg = useCallback((r: Reg | null) => { try { r ? localStorage.setItem(K_GETNAME, JSON.stringify(r)) : localStorage.removeItem(K_GETNAME); } catch {} setReg(r); }, []);
+  // (another tab's steps show here too)
+  useEffect(() => {
+    setReg(keptReg());
+    const on = (e: StorageEvent) => { if (e.key === K_GETNAME) setReg(keptReg()); };
+    window.addEventListener("storage", on);
+    return () => window.removeEventListener("storage", on);
+  }, []);
+  const regMine = !!reg && local(key) && reg.owner === key.addr20.toLowerCase();
+  useEffect(() => {
+    if (!regMine || !local(key)) return;
+    const me = key.addr20.toLowerCase();
+    let live = true, busy = false, timer: ReturnType<typeof setTimeout> | null = null;
+    // (a step that was under way when the person stopped it, here or in another tab, keeps nothing)
+    const io = ioOf({ api, node: nodeSrc, key, fee: postFee, rules: rulesNow, save: r => { if (r && !keptReg()) return; putReg(r); },
+      sent: tx => {
+        const id = txidOf(tx).toLowerCase();
+        if (inflight.current.some(f => f.txid === id)) return;
+        inflight.current.push({ txid: id, change: tx.outputs.filter(o => o.addr20.toLowerCase() === me).reduce((s, o) => s + o.value, 0n), at: Date.now(), addr: key.addr20 });
+        saveInflight(); refreshBalance();
+      } });
+    const step = async (): Promise<Told | null> => { const r = keptReg(); return r && r.owner === me ? tick(r, io) : null; };
+    const once = async () => {
+      if (busy) return;
+      busy = true; if (timer) clearTimeout(timer); timer = null;
+      let t: Told | null = null;
+      try { t = navigator.locks ? await navigator.locks.request("commonplace.getname", { ifAvailable: true }, l => (l ? step() : null)) : await step(); } catch {}
+      busy = false;
+      if (t) { setRegTold(t); if (t.state === "done") { setNamesGot(n => n + 1); refreshBalance(); } }
+      else setReg(keptReg());
+      // (no answer: another tab has it, or nothing is kept any more; look again later)
+      if (live && (!t || t.again > 0)) timer = setTimeout(once, t ? t.again : 30_000);
+    };
+    once();
+    const seen = () => { if (document.visibilityState === "visible") once(); };
+    document.addEventListener("visibilitychange", seen);
+    return () => { live = false; if (timer) clearTimeout(timer); document.removeEventListener("visibilitychange", seen); };
+  }, [regMine, key, api, nodeSrc, putReg, refreshBalance]);
+  // The screen stays on while a name is being got and this page is in front, so a phone put down
+  // with Commonplace open gets through all three steps.
+  useEffect(() => {
+    if (!regMine) return;
+    let lock: { release?: () => Promise<void> } | null = null, live = true;
+    const take = async () => {
+      if (document.visibilityState !== "visible") return;
+      try { lock = await (navigator as any).wakeLock?.request("screen"); if (!live) lock?.release?.(); } catch {}
+    };
+    take();
+    document.addEventListener("visibilitychange", take);
+    return () => { live = false; document.removeEventListener("visibilitychange", take); try { lock?.release?.(); } catch {} };
+  }, [regMine]);
+  const getName = (name: string) => {
+    if (!local(key)) throw new Error("Sign in with a passkey or wallet first.");
+    const had = keptReg();
+    if (had) throw new Error(`Getting ${had.name}.csd isn't finished yet.`);
+    setRegTold(null);
+    putReg(begin(name, key.addr20, Date.now()));
+  };
+  const gettingName = { reg, mine: regMine, told: regTold, got: namesGot, start: getName, stop: () => { putReg(null); setRegTold(null); }, seen: () => setRegTold(null) };
+  const ctx: Ctx = { gettingName, keepSite, route, newReplies, markRepliesRead, entries, byId, height, loaded, netError, resonance, me: key, balance, authors, needAuthors, resonated, resonate, all, api, light, nodeSrc, switchNode, learnAuthors, domains, loadTopic, styles, keepStyle, poseProblem, postBounty, payBounty, remembered, rememberPerson, setNameProfile, react, startKeep: (text, topic, replyTo, done, doc) => setKeeping({ text, topic, replyTo, done, doc }),
     waiting, unwait: (at: number) => putWaiting(w => w.filter(x => x.at !== at)), keepWaiting: () => setKeepingWaiting(true), editProfile: () => setEditingProfile(true) };
 
   return (
@@ -632,6 +704,12 @@ export default function Page() {
         <div className="cp-welcome" role="status">
           <span>Welcome. Someone left you enough for about {postsLeft(welcomed)}, on its way.</span>
           <button className="cp-linkbtn" onClick={() => setWelcomed(null)}>OK</button>
+        </div>
+      )}
+      {route.view !== "name" && (reg || (regTold && regTold.state !== "going")) && (
+        <div className="cp-welcome" role="status">
+          <span>{nameLine(reg, regMine, !!key, regTold)}</span>
+          {reg ? <a className="cp-linkbtn" href={`#/n/${encodeURIComponent(reg.name)}`}>See</a> : <button className="cp-linkbtn" onClick={() => setRegTold(null)}>OK</button>}
         </div>
       )}
       {route.view === "me" && <Me {...ctx} />}
@@ -716,6 +794,9 @@ function WhoPlain({ addr }: { addr: string }) {
 }
 
 type Ctx = {
+  // a .csd name being got with this page's key: what is kept of it, whether it is this key's, the
+  // last thing said about it, and how many have been got since the page opened
+  gettingName: { reg: Reg | null; mine: boolean; told: Told | null; got: number; start: (name: string) => void; stop: () => void; seen: () => void };
   keepSite: (cid: string) => Promise<Hex>;
   newReplies: Entry[]; markRepliesRead: () => void;
   route: Route; entries: Entry[]; byId: Map<string, Entry>; height: number; loaded: boolean; netError: string | null;
@@ -1758,7 +1839,7 @@ function NameView({ c, name, site }: { c: Ctx; name?: string; site?: string }) {
     lookupCsdName(name, c.light, { node: c.nodeSrc }).then(r => live && setRes(r)).catch(x => live && setErr(/CAIRN_|Failed to fetch|NetworkError|TimeoutError|abort/i.test(String(x?.message ?? x))
       ? "Couldn't look this name up just now. Try again in a moment." : /NODE_404/.test(String(x?.message)) ? "Couldn't look this name up just now. Try again in a moment." : nice(x)));
     return () => { live = false; };
-  }, [name, c.light, c.nodeSrc]);
+  }, [name, c.light, c.nodeSrc, c.gettingName.got]);
   const target = res ? targetOf(res) : null;
   // how long the site it points to is kept up on the doors, name or not, and adding a year
   const siteCid = target?.kind === "ipfs" ? target.cid : null;
@@ -1790,6 +1871,7 @@ function NameView({ c, name, site }: { c: Ctx; name?: string; site?: string }) {
         <input className="cp-node-input" value={q} onChange={e => setQ(e.target.value)} placeholder="Look up a name" spellCheck={false} aria-label="A name" />
         <button className="cp-btn-line" disabled={!normName(q)}>Look up</button>
       </form>
+      <GettingName c={c} at={name} />
       {name && !err && !res && <p className="cp-empty">Looking it up, and checking each of its records against the network…</p>}
       {err && <p className="err" style={{ margin: 0 }}>{err}</p>}
       {res && res.state === "held" && (
@@ -1822,7 +1904,10 @@ function NameView({ c, name, site }: { c: Ctx; name?: string; site?: string }) {
       {site && res && res.state === "held" && res.checked && res.owner?.toLowerCase() !== c.me?.addr20.toLowerCase() && (
         <p className="cp-hint">To point {res.name}.csd at your new site, sign in with the Cairn Wallet that holds it.</p>
       )}
-      {res && res.state !== "held" && <p style={{ margin: 0 }}>{res.state === "pending" ? <>Someone is registering <strong>{name}.csd</strong> right now.</> : <>Nobody holds <strong>{name}.csd</strong>{res.state === "lapsed" ? " now; its lease lapsed" : ""}.</>} Names are registered on <a href={onCairn} target="_blank" rel="noreferrer noopener">Cairn</a>.</p>}
+      {res && res.state === "free" && name && <FreeName c={c} name={name} />}
+      {res && (res.state === "pending" || res.state === "lapsed") && c.gettingName.reg?.name !== name && (
+        <p style={{ margin: 0 }}>{res.state === "pending" ? <>Someone is registering <strong>{name}.csd</strong> right now.</> : <>Nobody holds <strong>{name}.csd</strong> now; its lease lapsed. A lapsed name is got back on <a href={onCairn} target="_blank" rel="noreferrer noopener">Cairn</a>.</>}</p>
+      )}
     </main>
   );
 }
@@ -1845,6 +1930,106 @@ function CsdNameTag({ name }: { name: string }) {
 
 // For a name's holder: where it points. Cairn's profile record replaces the whole profile, so every
 // other key the name has is sent along unchanged.
+// The line about a name being got, under the header of every page but the names page
+function nameLine(reg: Reg | null, mine: boolean, signedIn: boolean, told: Told | null): string {
+  if (reg && !mine) return signedIn ? `Getting ${reg.name}.csd was started with another key. Sign in with that one to go on.` : `Getting ${reg.name}.csd isn't finished. Sign in to go on.`;
+  if (!told) return reg ? `Getting ${reg.name}.csd.` : "";
+  return told.state === "going" ? `${told.said} Keep Commonplace open.` : told.said;
+}
+const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+// A name being got with this page's key (src/getname.ts): where it has got to, and what it needs
+// of the person, which is only that Commonplace is open when a step is due.
+function GettingName({ c, at }: { c: Ctx; at?: string }) {
+  const g = c.gettingName, r = g.reg, t = g.told;
+  const [stopping, setStopping] = useState(false);
+  if (!r) {
+    if (!t || t.state === "going" || t.state === "low") return null;
+    return (
+      <section className="cp-name-card" role="status">
+        <p style={{ margin: 0 }}>{t.said}</p>
+        <div className="cp-row" style={{ justifyContent: "flex-start", gap: 12 }}>
+          {t.state === "done" && t.name !== at && <a className="cp-btn" href={`#/n/${encodeURIComponent(t.name)}`}>See {t.name}.csd</a>}
+          <button className="cp-btn-line" onClick={g.seen}>OK</button>
+        </div>
+      </section>
+    );
+  }
+  const n = `${r.name}.csd`;
+  const step = t?.step ?? (r.step === "commit" || r.step === "committed" ? 1 : r.step === "reveal" || r.step === "revealed" ? 2 : 3);
+  return (
+    <section className="cp-name-card" role="status">
+      <span className="cp-h2">Getting {n}</span>
+      {!g.mine ? <p style={{ margin: 0 }}>{c.me ? "It was started with another key. Sign in with that one to go on." : "It isn't finished. Sign in (top right) to go on."}</p> : (
+        <>
+          <ol className="cp-name-steps">
+            {["A sealed claim, so nobody sees which name you want", "Claiming it", "Paying for the year"].map((what, i) => (
+              <li key={i} className={i + 1 < step ? "done" : i + 1 === step ? "now" : ""}>{what}</li>
+            ))}
+          </ol>
+          <p style={{ margin: 0 }}>{t ? t.said.replace(`Getting ${n}: `, "").replace(/^s/, "S") : "Starting."}</p>
+          {t?.state === "low" && c.me && local(c.me) && <TopUpHere me={c.me} compact />}
+          <p className="cp-hint" style={{ margin: 0 }}>
+            {r.step === "finalized" ? "Nothing more is needed of you."
+              : t?.opens && t.closes && r.step === "finalize" ? <>The last step goes out when Commonplace is open, from about <strong>{clock(t.opens)}</strong> and before about <strong>{clock(t.closes)}</strong>. Keep it open, or come back in that time.</>
+              : <>Keep Commonplace open for the next few minutes, until step 2 is in. On a phone the screen stays on while it is.{t?.opens && t.closes ? <> The last step is due between about {clock(t.opens)} and {clock(t.closes)}.</> : null}</>}
+          </p>
+        </>
+      )}
+      {r.step !== "finalized" && (
+        <p className="cp-hint" style={{ margin: 0 }}>
+          {!stopping ? <button className="cp-linkbtn" onClick={() => setStopping(true)}>Stop</button>
+            : <>Stop getting {n}? What the steps so far cost isn't returned. <button className="cp-linkbtn" onClick={() => { setStopping(false); g.stop(); }}>Yes, stop</button> <button className="cp-linkbtn" onClick={() => setStopping(false)}>No</button></>}
+        </p>
+      )}
+    </section>
+  );
+}
+
+// A name nobody holds: what a year costs, and getting it with this page's key
+function FreeName({ c, name }: { c: Ctx; name: string }) {
+  const g = c.gettingName;
+  const [fee, setFee] = useState<bigint | null>(null);
+  const [kept, setKept] = useState<boolean | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const known = c.height > 0;
+  useEffect(() => {
+    let live = true;
+    setFee(null); setKept(null); setErr(null);
+    reserved(name).then(v => live && setKept(v)).catch(() => {});
+    if (known) nameFee(name, c.height).then(f => live && setFee(f)).catch(() => {});
+    return () => { live = false; };
+  // (the fee is read once the height is known, not again at every block)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name, known]);
+  // being got, or just got or lost: the card above says how it stands
+  if (g.reg?.name === name || (g.told && g.told.name === name && g.told.state !== "going" && g.told.state !== "low")) return null;
+  if (kept) return <p style={{ margin: 0 }}><strong>{name}.csd</strong> is reserved: nobody can have it.</p>;
+  const cost = fee === null ? null : costOf(fee, postFee()), need = fee === null ? null : needFor(fee, postFee());
+  const short = need !== null && c.balance !== null && c.balance < need;
+  const mine = local(c.me) ? c.me : null;
+  const go = () => { setErr(null); try { g.start(name); } catch (x) { setErr(nice(x)); } };
+  return (
+    <section className="cp-name-card">
+      <p style={{ margin: 0 }}>Nobody holds <strong>{name}.csd</strong>.{cost !== null && <> It can be yours for a year, for about {postsLeft(cost)}&apos; worth <span className="cp-hint">({csd(cost)} CSD)</span>. The year&apos;s fee goes to <a href={CAIRN} target="_blank" rel="noreferrer noopener">Cairn</a>, whose name service this is.</>}</p>
+      {!c.me ? <p className="cp-hint" style={{ margin: 0 }}>Sign in (top right) to get it.</p>
+        : viaDoorway(c.me) ? <p className="cp-hint" style={{ margin: 0 }}>In Doorway, a name is got in Doorway&apos;s own window, under Get a name.</p>
+        : !mine ? <p className="cp-hint" style={{ margin: 0 }}>With Cairn Wallet, names are registered on <a href={`${CAIRN}/names`} target="_blank" rel="noreferrer noopener">Cairn</a>.</p>
+        : (
+          <>
+            <div className="cp-row" style={{ justifyContent: "flex-start", gap: 12 }}>
+              <button className="cp-btn" disabled={need === null || short || !!g.reg} onClick={go}>Get {name}.csd</button>
+            </div>
+            {g.reg ? <p className="cp-hint" style={{ margin: 0 }}>One name at a time: {g.reg.name}.csd is still being got.</p>
+              : short ? <><p className="cp-hint" style={{ margin: 0 }}>You have enough for about {postsLeft(c.balance)}. Top up, and it can go ahead.</p><TopUpHere me={mine} compact /></>
+              : <p className="cp-hint" style={{ margin: 0 }}>It takes about 25 minutes, in three steps this page takes by itself. Commonplace has to be open for them: on a phone, the screen stays on meanwhile.</p>}
+          </>
+        )}
+      {err && <p className="err" style={{ margin: 0 }}>{err}</p>}
+    </section>
+  );
+}
+
 function NameSiteForm({ c, name, profile, newSite }: { c: Ctx; name: string; profile: Record<string, string>; newSite?: string }) {
   const [site, setSite] = useState(newSite ? `ipfs://${newSite}` : profile["contenthash"] ?? "");
   const [url, setUrl] = useState(profile["url"] ?? "");
