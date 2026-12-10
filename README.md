@@ -38,7 +38,8 @@ themselves stay on the network, and other clients can show them.
   (`src/cns.ts`), and a free one can be got there with a key the page holds (`src/getname.ts`).
   Getting a name is three records by the names' own rules: a sealed claim, the claim itself within
   8 blocks, and the payment for the year between 11 and 24 blocks after the first. The page takes
-  each step by itself, about 25 minutes in all, and has to be open when a step is due: what has
+  each step by itself, about 25 minutes in all, showing a bar and the minutes left and never the
+  steps or blocks behind them, and has to be open when a step is due: what has
   been done is kept in the browser, so it goes on after a reload or a later visit, and on a phone
   the screen is kept on meanwhile. The year's fee is paid only once the network's records say the
   name is this key's to pay for, and a step is sent again as the same bytes, never as a second

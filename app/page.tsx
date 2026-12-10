@@ -1836,7 +1836,7 @@ function NameView({ c, name, site }: { c: Ctx; name?: string; site?: string }) {
     setQ(name ?? ""); setRes(null); setErr(null);
     if (!name) return;
     let live = true;
-    lookupCsdName(name, c.light, { node: c.nodeSrc }).then(r => live && setRes(r)).catch(x => live && setErr(/CAIRN_|Failed to fetch|NetworkError|TimeoutError|abort/i.test(String(x?.message ?? x))
+    lookupCsdName(name, c.light, { node: c.nodeSrc }).then(r => live && setRes(r)).catch(x => live && setErr(/CAIRN_|Failed to fetch|NetworkError|TimeoutError|timed out|abort/i.test(String(x?.message ?? x))
       ? "Couldn't look this name up just now. Try again in a moment." : /NODE_404/.test(String(x?.message)) ? "Couldn't look this name up just now. Try again in a moment." : nice(x)));
     return () => { live = false; };
   }, [name, c.light, c.nodeSrc, c.gettingName.got]);
@@ -1931,18 +1931,29 @@ function CsdNameTag({ name }: { name: string }) {
 // For a name's holder: where it points. Cairn's profile record replaces the whole profile, so every
 // other key the name has is sent along unchanged.
 // The line about a name being got, under the header of every page but the names page
+const minutes = (ms: number) => { const m = Math.max(1, Math.round(ms / 60_000)); return m === 1 ? "about a minute" : `about ${m} minutes`; };
 function nameLine(reg: Reg | null, mine: boolean, signedIn: boolean, told: Told | null): string {
   if (reg && !mine) return signedIn ? `Getting ${reg.name}.csd was started with another key. Sign in with that one to go on.` : `Getting ${reg.name}.csd isn't finished. Sign in to go on.`;
-  if (!told) return reg ? `Getting ${reg.name}.csd.` : "";
-  return told.state === "going" ? `${told.said} Keep Commonplace open.` : told.said;
+  if (!told) return reg ? `Getting ${reg.name}.csd. Keep Commonplace open.` : "";
+  if (told.state !== "going") return told.said;
+  return told.hitch ? `${told.said} Keep Commonplace open.` : `Getting ${told.name}.csd${told.left != null ? `, ${minutes(told.left)} left` : ""}. Keep Commonplace open.`;
 }
-const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
-// A name being got with this page's key (src/getname.ts): where it has got to, and what it needs
-// of the person, which is only that Commonplace is open when a step is due.
+// A name being got with this page's key (src/getname.ts): a bar for how far it has got, and how
+// long is left. All it needs of the person is that Commonplace stays open. The bar is time gone
+// over time gone and time left, where the time left comes from where the network has got to; it
+// never runs backwards, and it fills only when the name is theirs.
 function GettingName({ c, at }: { c: Ctx; at?: string }) {
   const g = c.gettingName, r = g.reg, t = g.told;
   const [stopping, setStopping] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const far = useRef({ began: 0, part: 0 });
+  const going = !!r && g.mine;
+  useEffect(() => {
+    if (!going) return;
+    const i = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(i);
+  }, [going]);
   if (!r) {
     if (!t || t.state === "going" || t.state === "low") return null;
     return (
@@ -1955,31 +1966,30 @@ function GettingName({ c, at }: { c: Ctx; at?: string }) {
       </section>
     );
   }
-  const n = `${r.name}.csd`;
-  const step = t?.step ?? (r.step === "commit" || r.step === "committed" ? 1 : r.step === "reveal" || r.step === "revealed" ? 2 : 3);
+  const n = `${r.name}.csd`, began = r.began ?? r.at;
+  const left = t?.left != null ? Math.max(15_000, t.left - (now - t.at)) : null;
+  const gone = Math.max(0, now - began);
+  // (in the moment before the first word on how it stands, the bar goes by the time gone alone,
+  // against the 26 minutes the whole thing takes; no time left is shown until one is known)
+  const whole = 26 * 60_000;
+  let part = Math.min(0.97, Math.max(0.03, left !== null ? gone / (gone + left) : t ? far.current.part : gone / Math.max(whole, gone + 60_000)));
+  if (far.current.began !== began) far.current = { began, part };
+  else far.current.part = part = Math.max(far.current.part, part);
   return (
     <section className="cp-name-card" role="status">
       <span className="cp-h2">Getting {n}</span>
       {!g.mine ? <p style={{ margin: 0 }}>{c.me ? "It was started with another key. Sign in with that one to go on." : "It isn't finished. Sign in (top right) to go on."}</p> : (
         <>
-          <ol className="cp-name-steps">
-            {["A sealed claim, so nobody sees which name you want", "Claiming it", "Paying for the year"].map((what, i) => (
-              <li key={i} className={i + 1 < step ? "done" : i + 1 === step ? "now" : ""}>{what}</li>
-            ))}
-          </ol>
-          <p style={{ margin: 0 }}>{t ? t.said.replace(`Getting ${n}: `, "").replace(/^s/, "S") : "Starting."}</p>
+          <div className="cp-name-bar" role="progressbar" aria-label={`Getting ${n}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(part * 100)}><span style={{ width: `${(part * 100).toFixed(1)}%` }} /></div>
+          {t && (t.hitch || t.state === "low") && <p style={{ margin: 0 }}>{t.said}</p>}
           {t?.state === "low" && c.me && local(c.me) && <TopUpHere me={c.me} compact />}
-          <p className="cp-hint" style={{ margin: 0 }}>
-            {r.step === "finalized" ? "Nothing more is needed of you."
-              : t?.opens && t.closes && r.step === "finalize" ? <>The last step goes out when Commonplace is open, from about <strong>{clock(t.opens)}</strong> and before about <strong>{clock(t.closes)}</strong>. Keep it open, or come back in that time.</>
-              : <>Keep Commonplace open for the next few minutes, until step 2 is in. On a phone the screen stays on while it is.{t?.opens && t.closes ? <> The last step is due between about {clock(t.opens)} and {clock(t.closes)}.</> : null}</>}
-          </p>
+          <p style={{ margin: 0 }}>{left !== null ? `${minutes(left).replace(/^a/, "A")} left. ` : ""}Keep Commonplace open: on a phone, the screen stays on.</p>
         </>
       )}
       {r.step !== "finalized" && (
         <p className="cp-hint" style={{ margin: 0 }}>
           {!stopping ? <button className="cp-linkbtn" onClick={() => setStopping(true)}>Stop</button>
-            : <>Stop getting {n}? What the steps so far cost isn't returned. <button className="cp-linkbtn" onClick={() => { setStopping(false); g.stop(); }}>Yes, stop</button> <button className="cp-linkbtn" onClick={() => setStopping(false)}>No</button></>}
+            : <>Stop getting {n}? What it has cost so far isn&apos;t returned. <button className="cp-linkbtn" onClick={() => { setStopping(false); g.stop(); }}>Yes, stop</button> <button className="cp-linkbtn" onClick={() => setStopping(false)}>No</button></>}
         </p>
       )}
     </section>
@@ -2022,7 +2032,7 @@ function FreeName({ c, name }: { c: Ctx; name: string }) {
             </div>
             {g.reg ? <p className="cp-hint" style={{ margin: 0 }}>One name at a time: {g.reg.name}.csd is still being got.</p>
               : short ? <><p className="cp-hint" style={{ margin: 0 }}>You have enough for about {postsLeft(c.balance)}. Top up, and it can go ahead.</p><TopUpHere me={mine} compact /></>
-              : <p className="cp-hint" style={{ margin: 0 }}>It takes about 25 minutes, in three steps this page takes by itself. Commonplace has to be open for them: on a phone, the screen stays on meanwhile.</p>}
+              : <p className="cp-hint" style={{ margin: 0 }}>It takes about 25 minutes, and Commonplace has to stay open meanwhile. On a phone, the screen stays on.</p>}
           </>
         )}
       {err && <p className="err" style={{ margin: 0 }}>{err}</p>}

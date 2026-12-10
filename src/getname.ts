@@ -26,6 +26,7 @@ import { KEEP_EPOCHS } from "./entries";
 export type Reg = {
   name: string; owner: Hex; salt: string;
   step: "commit" | "committed" | "reveal" | "revealed" | "finalize" | "finalized";
+  began: number;             // when this try began (ms): a fresh start begins again
   at: number;                // when this step began (ms)
   tries?: number;            // fresh starts so far
   commitTx?: Hex; commitH?: number; revealTx?: Hex; finalTx?: Hex;
@@ -48,14 +49,16 @@ export type Io = {
 };
 // `state`: going (call again in `again` ms); done, the name is ours; lost, someone else claimed it
 // first; stopped, a second miss; low, a step can't be paid for yet (it is tried again).
-// `opens` and `closes`: about when the last step can be sent and when its time ends (ms), once the
-// first step is in a block; the page has to be open in between.
-export type Told = { name: string; state: "going" | "done" | "lost" | "stopped" | "low"; said: string; again: number; step?: 1 | 2 | 3; mins?: number; opens?: number; closes?: number };
-type Said = Omit<Told, "name" | "opens" | "closes">;
+// `said` is a whole sentence on how it stands. While it is going there is usually nothing to say
+// but that it is; `hitch` marks the times there is (a fresh start, the network out of reach).
+// `left`: about how long until the name is theirs (ms), as things stood at `at`. It is counted
+// from where the network has got to, and the person is told minutes, never blocks or steps.
+export type Told = { name: string; state: "going" | "done" | "lost" | "stopped" | "low"; said: string; again: number; at: number; left?: number; hitch?: boolean };
+type Said = Omit<Told, "name" | "at" | "left">;
 
 const core = () => import("@inversealtruism/cairnx-core");
 export const newSalt = (): string => Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
-export const begin = (name: string, owner: Hex, now: number): Reg => ({ name, owner: owner.toLowerCase() as Hex, salt: newSalt(), step: "commit", at: now });
+export const begin = (name: string, owner: Hex, now: number): Reg => ({ name, owner: owner.toLowerCase() as Hex, salt: newSalt(), step: "commit", began: now, at: now });
 
 // A name's fee for a year, at about this height; what getting it costs in all (the fee and the
 // three records); and what has to be there to start (one record to spare, for a fresh start)
@@ -88,19 +91,24 @@ export async function tick(r0: Reg, io: Io): Promise<Told> {
   const c = await core(), w = await windows();
   let r = r0, tipNow: number | null = null;
   const t = await steps();
-  // while the last step is still to send: when it can be, and when its time ends
-  const waiting = t.state !== "done" && t.state !== "lost" && t.state !== "stopped" && r.commitH != null && tipNow != null && r.step !== "finalized";
-  const at = (blocks: number) => io.now() + Math.max(0, r.commitH! + blocks - tipNow!) * MINE;
-  return { ...t, name: r0.name, ...(waiting ? { opens: at(w.finalizeFrom), closes: at(w.finalizeBy) } : {}) };
+  // How long is left, from where it has got to: a block for the first step to land, the wait until
+  // the payment can go, and a block for that to land. Unknown while the network can't be asked.
+  const blocks = t.state !== "going" && t.state !== "low" ? null
+    : r.step === "commit" || r.step === "committed" ? w.finalizeFrom + 2
+    : r.step === "finalized" ? 1
+    : tipNow == null ? null : Math.max(0, r.commitH! + w.finalizeFrom - tipNow) + 1;
+  return { ...t, name: r0.name, at: io.now(), ...(blocks == null ? {} : { left: blocks * MINE }) };
 
   async function steps(): Promise<Said> {
     const keep = (x: Partial<Reg>) => { r = { ...r, ...x }; io.save(r); };
     const n = `${r.name}.csd`;
-    const going = (step: 1 | 2 | 3, said: string, again = AGAIN, mins?: number): Said => ({ state: "going", said, again, step, mins });
-    const restart = (why: string): Said => {
-      if ((r.tries ?? 0) >= 1) { io.save(null); return { state: "stopped", said: `${why} Getting ${n} stopped here, and nothing more is spent. You can try again.`, again: 0 }; }
-      keep({ salt: newSalt(), step: "commit", at: io.now(), tries: (r.tries ?? 0) + 1, commitTx: undefined, commitH: undefined, revealTx: undefined, finalTx: undefined, raw: undefined, sentAt: undefined });
-      return going(1, `${why} Starting over, once.`, 5_000);
+    const going = (again = AGAIN): Said => ({ state: "going", said: `Getting ${n}.`, again });
+    // `why`: "away", the page wasn't open when a step was due; "slow", a step took too long to land
+    const restart = (why: "away" | "slow"): Said => {
+      const said = why === "away" ? "Commonplace wasn't open when it was needed." : "It took too long to go through.";
+      if ((r.tries ?? 0) >= 1) { io.save(null); return { state: "stopped", said: `${said} Getting ${n} stopped here, and nothing more is spent. You can try again.`, again: 0 }; }
+      keep({ salt: newSalt(), step: "commit", began: io.now(), at: io.now(), tries: (r.tries ?? 0) + 1, commitTx: undefined, commitH: undefined, revealTx: undefined, finalTx: undefined, raw: undefined, sentAt: undefined });
+      return { state: "going", said: `${said} Getting ${n} is starting over, once.`, again: 5_000, hitch: true };
     };
     // Sends a step: written down first, with the bytes that go out. A node that says no leaves the
     // step as it was; one that couldn't be asked leaves it written down as sent, and `nudge` below
@@ -127,38 +135,34 @@ export async function tick(r0: Reg, io: Io): Promise<Told> {
 
     try {
       const tip = tipNow = await io.tip();
-      const left = (blocks: number) => Math.max(1, Math.round((blocks * MINE) / 60_000));
       if (r.step === "commit") {
         await send({ app: record(c.nameCommitRecord({ commit: c.nameCommit(r.name, r.salt, r.owner) }), c.DOMAIN, tip), fee: io.fee() }, "committed", "commitTx");
-        return going(1, `Getting ${n}: step 1 of 3, a sealed claim.`, AGAIN, left(w.finalizeFrom + 2));
+        return going();
       }
       if (r.step === "committed") {
         const h = await io.heightOf(r.commitTx!);
-        if (h) { keep({ step: "reveal", commitH: h, raw: undefined, sentAt: undefined, at: io.now() }); return going(2, `Getting ${n}: step 2 of 3.`, 1_000); }
-        if (io.now() - r.at > NEVER_LANDED) return restart("The first step didn't go through.");
-        if (await nudge(r.commitTx!, "commit")) return going(1, `Getting ${n}: step 1 of 3, sending it again.`, 1_000);
-        return going(1, `Getting ${n}: step 1 of 3, waiting for the next block.`, AGAIN, left(w.finalizeFrom + 1));
+        if (h) { keep({ step: "reveal", commitH: h, raw: undefined, sentAt: undefined, at: io.now() }); return going(1_000); }
+        if (io.now() - r.at > NEVER_LANDED) return restart("slow");
+        if (await nudge(r.commitTx!, "commit")) return going(1_000);
+        return going();
       }
       const commitH = r.commitH!;
       if (r.step === "reveal") {
-        if (tip + 1 > commitH + w.revealBy) return restart("Step 2 came too late.");
+        if (tip + 1 > commitH + w.revealBy) return restart("away");
         await send({ app: record(c.nameClaim({ name: r.name, salt: r.salt }), c.DOMAIN, tip), fee: io.fee() }, "revealed", "revealTx");
-        return going(2, `Getting ${n}: step 2 of 3, claiming it.`, AGAIN, left(commitH + w.finalizeFrom - tip));
+        return going();
       }
       if (r.step === "revealed") {
         const h = await io.heightOf(r.revealTx!);
-        if (h && h > commitH + w.revealBy) return restart("Step 2 landed too late.");
-        if (h) { keep({ step: "finalize", raw: undefined, sentAt: undefined, at: io.now() }); return going(3, `Getting ${n}: step 3 of 3.`, 1_000); }
-        if (tip > commitH + w.revealBy) return restart("Step 2 didn't land in time.");
-        if (await nudge(r.revealTx!, "reveal")) return going(2, `Getting ${n}: step 2 of 3, sending it again.`, 1_000);
-        return going(2, `Getting ${n}: step 2 of 3, waiting for the next block.`, AGAIN, left(commitH + w.finalizeFrom - tip));
+        if (h && h > commitH + w.revealBy) return restart("slow");
+        if (h) { keep({ step: "finalize", raw: undefined, sentAt: undefined, at: io.now() }); return going(1_000); }
+        if (tip > commitH + w.revealBy) return restart("slow");
+        if (await nudge(r.revealTx!, "reveal")) return going(1_000);
+        return going();
       }
       if (r.step === "finalize") {
-        if (tip > commitH + w.finalizeBy) return restart("The last step's time ran out.");
-        if (tip < commitH + w.finalizeFrom) {
-          const mins = left(commitH + w.finalizeFrom - tip);
-          return going(3, `Getting ${n}: step 3 of 3 in about ${mins} ${mins === 1 ? "minute" : "minutes"}, once nobody can claim it first.`, AGAIN, mins);
-        }
+        if (tip > commitH + w.finalizeBy) return restart("away");
+        if (tip < commitH + w.finalizeFrom) return going();     // until nobody can claim it first
         // the reservation as the network's own records say, read from a node: a name server may not
         // list a name until it is finished
         const st = await io.reservation(r.name, commitH, tip);
@@ -166,13 +170,13 @@ export async function tick(r0: Reg, io: Io): Promise<Told> {
         if (!ok.safe) {
           const why = String(ok.reason ?? "");
           if (/earlier committer won/.test(why)) { io.save(null); return { state: "lost", said: `Someone else claimed ${n} a moment before you did, so it's theirs. Nothing was paid for the name. Try another one.`, again: 0 }; }
-          if (/already registered to you/.test(why)) { keep({ step: "finalized", at: io.now() }); return going(3, `Getting ${n}: step 3 of 3.`, 1_000); }
-          if (/window has closed/.test(why)) return restart("The last step's time ran out.");
+          if (/already registered to you/.test(why)) { keep({ step: "finalized", at: io.now() }); return going(1_000); }
+          if (/window has closed/.test(why)) return restart("away");
           // not shown yet, or not as ours to pay for: nothing is paid until the records say it is
-          return going(3, `Getting ${n}: step 3 of 3, waiting for the network to show step 2.`);
+          return going();
         }
         await send({ app: record(c.nameFinalize({ name: r.name, salt: r.salt }), c.DOMAIN, tip), fee: io.fee(), pay: { to: c.TREASURY_ADDR as Hex, value: c.nameRegFee(r.name, tip + 30) } }, "finalized", "finalTx");
-        return going(3, `Getting ${n}: step 3 of 3, paying for the year.`, AGAIN, 2);
+        return going();
       }
       // finalized: ours once the network's records say so. A payment that is out can't be taken
       // back, so nothing starts over from here: it waits, and after a long while says how it stands.
@@ -182,14 +186,14 @@ export async function tick(r0: Reg, io: Io): Promise<Told> {
       if (tip > commitH + w.finalizeBy + GIVE_UP || (landed && tip > commitH + w.finalizeBy + 6)) {
         io.save(null);
         return { state: "stopped", said: landed ? `Getting ${n} didn't finish: the network's records don't show it as yours. Look the name up before trying again.`
-          : `The last step for ${n} never made it into a block. Look the name up later before trying again.`, again: 0 };
+          : `The payment for ${n} never went through. Look the name up later before trying again.`, again: 0 };
       }
-      if (!landed && await nudge(r.finalTx!, "finalize")) return going(3, `Getting ${n}: step 3 of 3, sending it again.`, 1_000);
-      return going(3, `Getting ${n}: step 3 of 3, waiting for the next block.`, AGAIN, 2);
+      if (!landed && await nudge(r.finalTx!, "finalize")) return going(1_000);
+      return going();
     } catch (e: any) {
       const m = String(e?.message ?? e);
-      if (/NOT_ENOUGH_CSD|WAIT_FOR_BLOCK/.test(m)) return { state: "low", said: `Getting ${n} is waiting: there isn't enough left for the next step. If you just wrote something, it goes on by itself in a minute; otherwise top up.`, again: AGAIN };
-      return { state: "going", said: `Getting ${n}: couldn't reach the network just now. It keeps trying.`, again: AGAIN };
+      if (/NOT_ENOUGH_CSD|WAIT_FOR_BLOCK/.test(m)) return { state: "low", said: `Getting ${n} is waiting: there isn't enough left for it right now. If you just wrote something, it goes on by itself in a minute; otherwise top up.`, again: AGAIN };
+      return { state: "going", said: `Getting ${n}: couldn't reach the network just now. It keeps trying.`, again: AGAIN, hitch: true };
     }
   }
 }

@@ -2,6 +2,8 @@
 // the tests (test/fakechain.mts): a look-up of a free name, one tap, the three steps as blocks are
 // made, the page closed and opened again in the middle, a second tab open beside it, signed out
 // and back in, and the name at the end by Cairn's own resolver. Nothing leaves this machine.
+// The browser's clock is moved on two minutes with every block, so the bar and the time left are
+// what a person would see over the 25 minutes.
 //
 //   npm run build
 //   NODE_PATH=$(npm root -g) npx tsx scripts/e2e-getname.mts [out dir]
@@ -54,6 +56,9 @@ const server = http.createServer(async (req, res) => {
 
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ ...devices["iPhone 13"] });
+await ctx.clock.install();
+// a block, and the two minutes it takes
+const block = async (n = 1) => { for (let i = 0; i < n; i++) { chain.mine(); await ctx.clock.runFor(120_000); } };
 // signed in with a key this page holds, the way a tab that reloads finds it (a passkey or a wallet
 // signature makes such a key; here it is put where the page keeps it for the tab)
 // ("test.out" in the browser's storage: the next page opened has no key, as a new tab has none
@@ -81,13 +86,16 @@ async function open(hash: string) {
 }
 const poke = (page: any) => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 const card = (page: any) => page.locator(".cp-name-card").first();
-const said = async (page: any) => (await card(page).innerText()).replace(/\s+/g, " ");
+const seen: string[] = [];             // every state of the card a person saw
+const said = async (page: any) => { const t = (await card(page).innerText()).replace(/\s+/g, " "); seen.push(t); return t; };
+const bar = async (page: any) => Number(await page.locator(".cp-name-bar").getAttribute("aria-valuenow"));
 const until = async (what: string, pred: () => Promise<boolean> | boolean, ms = 20_000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await pred()) return; await new Promise(r => setTimeout(r, 150)); }
   throw new Error(`timed out: ${what}`);
 };
-const shot = (page: any, name: string) => page.screenshot({ path: join(out, name) });
+// (a moment on the browser's clock first, so the bar has finished moving to where it is)
+const shot = async (page: any, name: string) => { await ctx.clock.runFor(1500); await page.screenshot({ path: join(out, name) }); };
 const reg = (page: any) => page.evaluate(() => JSON.parse(localStorage.getItem("commonplace.getname1") ?? "null"));
 const records = (t: string) => [...chain.mempool.values(), ...chain.mined.map(m => m.tx)].filter(tx => tx.app.kind === "propose" && tx.app.uri.includes(`"t":"${t}"`)).length;
 
@@ -107,8 +115,10 @@ await shot(page, "name-2-free.png");
 // ── one tap ────────────────────────────────────────────────────────────────
 await page.locator("button:has-text('Get alice.csd')").tap();
 await until("step 1 to go out", () => chain.mempool.size === 1);
-await until("the card to say so", async () => /Step 1 of 3/.test(await said(page)));
+await until("the card to say so", async () => /About 26 minutes left\. Keep Commonplace open/.test(await said(page)));
 check(records("ncommit") === 1, "one tap sends step 1");
+const bar1 = await bar(page);
+check(bar1 <= 5, `the card is a bar, just begun (${bar1}%), and how long is left: "${await said(page)}"`);
 await shot(page, "name-3-step1.png");
 check((await page.evaluate(() => (window as any).__screen)) >= 1, "and the page asks for the screen to stay on");
 
@@ -117,7 +127,7 @@ const second = await open("#/");
 await second.waitForSelector(".cp-welcome");
 check(/Getting alice\.csd/.test(await second.locator(".cp-welcome").first().innerText()), `every other page says a name is being got: "${(await second.locator(".cp-welcome").first().innerText()).replace(/\s+/g, " ")}"`);
 await shot(second, "name-4-elsewhere.png");
-chain.mine();
+await block();
 await Promise.all([poke(page), poke(second), poke(page), poke(second)]);
 await until("step 2 to go out", () => chain.mempool.size === 1 && records("name") === 1);
 await new Promise(r => setTimeout(r, 2500)); await Promise.all([poke(page), poke(second)]); await new Promise(r => setTimeout(r, 1500));
@@ -126,11 +136,12 @@ await second.close();
 
 // ── the page is closed and opened again in the middle ──────────────────────
 await page.close();
-chain.mine();
+await block();
 page = await open("#/n/alice");
 await until("step 3 to be waited for", async () => (await reg(page))?.step === "finalize");
-await until("the card", async () => /Step 3 of 3 in about/.test(await said(page)));
-check(/from about \d\d:\d\d and before about \d\d:\d\d/.test(await said(page)), `opened again, it goes on, and says when the last step is due: "${await said(page)}"`);
+await until("the card", async () => /About 22 minutes left/.test(await said(page)));
+const bar2 = await bar(page);
+check(bar2 > bar1 && bar2 >= 10 && bar2 <= 25, `opened again, it goes on from where it was: the bar at ${bar2}%, "${await said(page)}"`);
 await shot(page, "name-5-waiting.png");
 
 // a new tab, with no key until the person signs in: it waits, and says so
@@ -141,7 +152,7 @@ const away = await open("#/n/alice");
 await away.waitForSelector("text=It isn't finished");
 check(/Sign in \(top right\) to go on/.test(await said(away)), "with nobody signed in, it says to sign in to go on");
 await shot(away, "name-6-signed-out.png");
-while (chain.height < commitH + 11) chain.mine();
+while (chain.height < commitH + 11) await block();
 await poke(away); await new Promise(r => setTimeout(r, 1500));
 check(records("nfinalize") === 0 && chain.submitted.length === 2, "and nothing is sent while nobody is signed in, though the last step's time has come");
 await away.evaluate(() => localStorage.removeItem("test.out"));
@@ -151,9 +162,11 @@ await away.close();
 page = await open("#/n/alice");
 await until("the payment to go out", () => records("nfinalize") === 1);
 check([...chain.mempool.values()][0].outputs.some(o => o.addr20.toLowerCase() === TREASURY.toLowerCase() && o.value === 5n * COIN), "the last step pays the year's fee, 5 CSD, with its record");
-await until("the card", async () => /paying for the year|waiting for the next block/.test(await said(page)));
+await until("the card", async () => /About 2 minutes left/.test(await said(page)));
+const bar3 = await bar(page);
+check(bar3 > bar2 && bar3 >= 85 && bar3 < 100, `with the payment out the bar is nearly full (${bar3}%), and full only when the name is theirs`);
 await shot(page, "name-7-paying.png");
-chain.mine();
+chain.mine(); await ctx.clock.runFor(5_000);
 await poke(page);
 await until("the name", async () => /alice\.csd is yours, for a year/.test(await said(page)));
 await shot(page, "name-8-yours.png");
@@ -170,12 +183,14 @@ await until("the next name", async () => page.locator("button:has-text('Get bobb
 await page.locator("button:has-text('Get bobby.csd')").tap();
 await until("its first step", () => records("ncommit") === 2);
 await page.getByRole("button", { name: "Stop", exact: true }).tap();
-check(/What the steps so far cost isn't returned/.test(await said(page)), "stopping asks first, and says what it costs");
+check(/What it has cost so far isn't returned/.test(await said(page)), "stopping asks first, and says what it costs");
 await shot(page, "name-9-stop.png");
 await page.locator("button:has-text('Yes, stop')").tap();
 await until("it to be forgotten", async () => (await reg(page)) === null);
-chain.mine(); await poke(page); await new Promise(r => setTimeout(r, 1500));
+await block(); await poke(page); await new Promise(r => setTimeout(r, 1500));
 check(records("name") === 1 && chain.mempool.size === 0 && /Nobody holds bobby\.csd/.test(await said(page)), "stopped, its second step never goes out, and the name is as it was");
+const odd = [...new Set(seen)].filter(x => /block|\bsteps?\b/i.test(x));
+check(new Set(seen).size >= 8 && odd.length === 0, `nothing the card said, in ${new Set(seen).size} different states, speaks of blocks or steps${odd.length ? `: ${odd.join(" | ")}` : ""}`);
 check(errors.length === 0, `no script errors (${errors.join(" | ") || "none"})`);
 console.log("asked off this machine (all refused or stood in for):", [...asked].join(", ") || "nothing");
 

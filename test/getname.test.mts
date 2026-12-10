@@ -11,7 +11,8 @@ import { fakeChain, type FakeChain } from "./fakechain.mts";
 
 let failures = 0;
 const ok = (cond: unknown, what: string) => { console.log(`${cond ? "ok  " : "FAIL"} ${what}`); if (!cond) failures++; };
-const POST = 25_000_000n, TREASURY = core.TREASURY_ADDR as Hex;
+const POST = 25_000_000n, TREASURY = core.TREASURY_ADDR as Hex, MIN = 60_000;
+const heard: string[] = [];           // everything a person was told, in every run below
 const W = await windows();
 
 // one person getting a name: their key, what the page keeps, a clock
@@ -25,7 +26,7 @@ function person(chain: FakeChain, seed: number, name: string, csd = 20n) {
     start: () => { p.reg = begin(name, key.addr20, p.clock); },
     // a tick, as the page makes it, `wait` ms after the last; each makes its world anew, as a page
     // opened again would, from nothing but what was kept
-    tick: async (wait = 0) => { p.clock += wait; p.told = await tick(p.reg!, p.io()); return p.told; },
+    tick: async (wait = 0) => { p.clock += wait; p.told = await tick(p.reg!, p.io()); heard.push(p.told.said); return p.told; },
     // ticks until the step that is out changes or nothing more is to do right now
     settle: async () => { let t = await p.tick(); for (let i = 0; i < 6 && p.reg && t.again === 1_000; i++) t = await p.tick(); return t; },
     state: async () => reservationFrom((from, count) => eventsFrom(src, from, count), name, p.reg?.commitH ?? chain.height, chain.height) as any,
@@ -41,7 +42,8 @@ const recordsOf = (chain: FakeChain, t: string) => proposals(chain).filter(tx =>
   const chain = fakeChain(), a = person(chain, 7, "alice");
   a.start();
   let t = await a.tick();
-  ok(a.reg?.step === "committed" && chain.mempool.size === 1 && t.state === "going" && t.step === 1, "step 1 goes out: one sealed record, nothing naming the name");
+  ok(a.reg?.step === "committed" && chain.mempool.size === 1 && t.state === "going" && !t.hitch, "step 1 goes out: one sealed record, nothing naming the name");
+  ok(t.left === 26 * MIN && t.said === "Getting alice.csd.", `the person is told it is going and how long is left: 26 minutes at the start ("${t.said}")`);
   ok(![...chain.mempool.values()].some(tx => tx.app.kind === "propose" && tx.app.uri.includes("alice")), "the commit doesn't say which name");
   t = await a.tick(30_000);
   ok(chain.submitted.length === 1 && a.reg?.step === "committed", "until it is in a block, nothing more is sent");
@@ -49,20 +51,21 @@ const recordsOf = (chain: FakeChain, t: string) => proposals(chain).filter(tx =>
   t = await a.settle();
   const commitH = a.reg!.commitH!;
   ok(a.reg?.step === "revealed" && commitH === chain.height && chain.mempool.size === 1, "once the commit is in a block, step 2 goes out by itself");
+  ok(t.left === 24 * MIN, "24 minutes left then");
   chain.mine();
   t = await a.settle();
-  ok(a.reg?.step === "finalize" && t.step === 3 && /in about \d+ minutes/.test(t.said) && chain.mempool.size === 0, `step 3 waits for the contest to close ("${t.said}")`);
+  ok(a.reg?.step === "finalize" && t.left === 22 * MIN && !t.hitch && chain.mempool.size === 0, "step 3 waits for the contest to close: 22 minutes left, and nothing to say but that it is going");
   while (chain.height < commitH + W.finalizeFrom - 1) chain.mine();
   t = await a.tick(30_000);
-  ok(a.reg?.step === "finalize" && chain.mempool.size === 0, `one block early (tip ${chain.height - commitH} after the commit), nothing is paid yet`);
+  ok(a.reg?.step === "finalize" && chain.mempool.size === 0 && t.left === 4 * MIN, `one block early (tip ${chain.height - commitH} after the commit), nothing is paid yet: 4 minutes left`);
   chain.mine();
   t = await a.tick(30_000);
   const fin = [...chain.mempool.values()][0];
-  ok(a.reg?.step === "finalized" && chain.mempool.size === 1, `at ${W.finalizeFrom} blocks after the commit, the payment goes out`);
+  ok(a.reg?.step === "finalized" && chain.mempool.size === 1 && t.left === 2 * MIN, `at ${W.finalizeFrom} blocks after the commit, the payment goes out: 2 minutes left`);
   ok(fin.outputs.some(o => o.addr20.toLowerCase() === TREASURY.toLowerCase() && o.value === 5n * COIN) && fin.app.kind === "propose", "it carries the finalize record and 5 CSD to Cairn's name service, in one transaction");
   chain.mine();
   t = await a.tick(30_000);
-  ok(t.state === "done" && a.reg === null && /alice\.csd is yours/.test(t.said), `done: "${t.said}"`);
+  ok(t.state === "done" && a.reg === null && /alice\.csd is yours/.test(t.said) && t.left === undefined, `done: "${t.said}"`);
   const v = await a.held();
   ok(v?.state === "held" && String(v.owner).toLowerCase() === a.me, "Cairn's own resolver says alice is held by that key");
   ok(chain.paid(TREASURY) === 5n * COIN && chain.balance(a.me) === 20n * COIN - 5n * COIN - 3n * POST, "it cost the name's fee and three records, and nothing else");
@@ -107,7 +110,7 @@ const recordsOf = (chain: FakeChain, t: string) => proposals(chain).filter(tx =>
   while (chain.height < a.reg!.commitH! + W.finalizeFrom) chain.mine();
   chain.down = true;
   let t = await a.tick();
-  ok(a.reg?.step === "finalize" && t.state === "going" && /couldn't reach/.test(t.said), "a node that can't be reached changes nothing");
+  ok(a.reg?.step === "finalize" && t.state === "going" && t.hitch && /couldn't reach/.test(t.said) && t.left === undefined, `a node that can't be reached changes nothing, and no time left is made up: "${t.said}"`);
   chain.down = false; chain.deaf = true;
   await a.tick();
   chain.deaf = false;
@@ -148,9 +151,10 @@ const recordsOf = (chain: FakeChain, t: string) => proposals(chain).filter(tx =>
   const salt = a.reg!.salt;
   await a.tick(); chain.mine();
   chain.mine(W.revealBy);                  // the page was closed past the reveal's time
+  const t0 = a.clock; a.clock += 20 * MIN;
   let t = await a.settle();
-  ok(a.reg?.step === "commit" && a.reg.tries === 1 && /too late/.test(t.said), `step 2 too late starts over: "${t.said}"`);
-  ok(a.reg!.salt !== salt, "with a new salt");
+  ok(a.reg?.step === "commit" && a.reg.tries === 1 && t.hitch && /wasn't open when it was needed/.test(t.said) && t.left === 26 * MIN, `step 2 too late starts over, with the whole time ahead again: "${t.said}"`);
+  ok(a.reg!.salt !== salt && a.reg!.began === a.clock && a.reg!.began !== t0, "with a new salt, and its time counted from now, not from the first try");
   await a.tick(); chain.mine(); await a.settle(); chain.mine(); await a.settle();
   ok(a.reg?.step === "finalize", "and it gets as far as waiting to pay");
   chain.mine(W.finalizeBy + 1);            // closed again, past the last step's time
@@ -173,13 +177,13 @@ const recordsOf = (chain: FakeChain, t: string) => proposals(chain).filter(tx =>
   ok(recordsOf(chain, "nfinalize") === 1 && chain.mempool.size === 1, "while it waits, it is the one payment that waits: nothing starts over once a payment is out");
   chain.mine(30);
   const t = await a.tick();
-  ok(t.state === "stopped" && a.reg === null && /never made it into a block/.test(t.said), `long after, the wait ends and says so: "${t.said}"`);
+  ok(t.state === "stopped" && a.reg === null && /never went through/.test(t.said), `long after, the wait ends and says so: "${t.said}"`);
 
   const later = fakeChain(), b = person(later, 14, "gusto");
   b.start(); await b.tick(); later.mine(); await b.settle(); later.mine(); await b.settle();
   later.mine(W.finalizeBy);                // one block past its time
   const u = await b.tick();
-  ok(b.reg?.step === "commit" && /time ran out/.test(u.said) && recordsOf(later, "nfinalize") === 0, "a block past its time, no payment is made: it starts over");
+  ok(b.reg?.step === "commit" && /wasn't open when it was needed/.test(u.said) && recordsOf(later, "nfinalize") === 0, "a block past its time, no payment is made: it starts over");
 }
 
 // ── not enough left for a step: it waits, and goes on when there is ─────────
@@ -217,6 +221,13 @@ const recordsOf = (chain: FakeChain, t: string) => proposals(chain).filter(tx =>
   let threw = "";
   try { await eventsFrom(lying, chain.height - 5, 6); } catch (e: any) { threw = String(e.message); }
   ok(/BAD_PROOF/.test(threw), "a record that isn't the transaction its id names is refused");
+}
+
+// ── what a person is told ──────────────────────────────────────────────────
+{
+  const odd = [...new Set(heard)].filter(x => /block|\bstep\b|commit|reveal|finali[sz]e|salt|record/i.test(x));
+  ok(heard.length > 60 && odd.length === 0, `in all of the above, ${new Set(heard).size} different things were said, and none speaks of blocks, steps or records${odd.length ? `: ${odd.join(" | ")}` : ""}`);
+  console.log([...new Set(heard)].map(x => `      "${x}"`).join("\n"));
 }
 
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");
