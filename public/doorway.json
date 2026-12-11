@@ -2,6 +2,7 @@
   "about": "What Commonplace connects to besides the network: Arweave (files), IPFS gateways (new releases), Cairn's name server, the CSD/USDC market (AON, Ethereum) for top-ups, and OpenRouter when you let a model work in your browser.",
   "connect": [
     "https://*.aon.network",
+    "https://*.computesubstrate.org",
     "https://arweave.net",
     "https://*.arweave.net",
     "https://turbo-gateway.com",
