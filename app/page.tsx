@@ -1641,7 +1641,9 @@ function Topic(c: Ctx & { topic: string }) {
   const now = list.map(e => e.id).filter(id => top.includes(id));
   const nowEntries = top.map(id => c.byId.get(id)).filter((e): e is Entry => !!e && e.kind !== "reply");
   useEffect(() => { c.loadTopic(c.topic); }, [c.topic]); // eslint-disable-line react-hooks/exhaustive-deps
-  const everyOther = allTopics(c).filter(t => t.topic !== c.topic);
+  // (as on the Topics page: the frontier's problems and results have a place of their own, and with
+  // a topic to every problem they would fill this column)
+  const everyOther = allTopics(c).filter(t => t.topic !== c.topic && !isFrontierTopic(t.topic));
   const others = everyOther.filter(t => t.ours).sort((a, b) => b.count - a.count);
   const appTopics = everyOther.length - others.length;
   const t0 = all.length ? Math.min(...all.map(e => e.time)) : 0, t1 = Date.now() / 1000;
